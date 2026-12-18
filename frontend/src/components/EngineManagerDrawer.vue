@@ -99,10 +99,10 @@ async function handleCheckApp() {
         </button>
       </n-alert>
 
-      <div class="am-section-title">一、在线断点下载引擎</div>
+      <div class="am-section-title">一、在线下载引擎</div>
       <div class="am-group-card am-card-pad" style="margin-bottom: 14px">
         <div class="am-row-desc" style="margin-bottom: 8px">
-          填写 GitHub Release 或内网镜像的 engine-manifest.json 地址（支持 HTTP Range 断点续传与 SHA-256 校验）
+          填写清单地址（默认官方 GitHub，可改内网镜像）
         </div>
         <div class="am-path-control">
           <n-input v-model:value="manifestUrl" size="small" :placeholder="DEFAULT_ENGINE_MANIFEST_URL" />
@@ -130,28 +130,22 @@ async function handleCheckApp() {
             </div>
             <span class="am-small am-secondary">{{ formatMB(fetchedManifest.size) }}</span>
           </div>
-          <div v-if="fetchedManifest.notes" class="am-row-desc">{{ fetchedManifest.notes }}</div>
-          <div class="am-action-bar" style="margin-top: 10px">
+          <div v-if="onlineDownloadInProgress || !isSameBuildInstalled || !matchedInstalledVersion?.isActive" class="am-action-bar" style="margin-top: 10px">
             <template v-if="onlineDownloadInProgress">
               <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
               <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineEngineInstall">
                 暂停下载 (保留断点)
               </button>
             </template>
-            <template v-else-if="isSameBuildInstalled">
-              <button v-if="matchedInstalledVersion?.isActive" type="button" class="am-pill-btn" disabled>
-                当前版本已安装
-              </button>
-              <button
-                v-else
-                type="button"
-                class="am-pill-btn solid-accent"
-                :disabled="store.isEngineRunning || store.updaterBusy"
-                @click="store.switchEngineVersion(matchedInstalledVersion.version)"
-              >
-                切换到此版本
-              </button>
-            </template>
+            <button
+              v-else-if="isSameBuildInstalled"
+              type="button"
+              class="am-pill-btn solid-accent"
+              :disabled="store.isEngineRunning || store.updaterBusy"
+              @click="store.switchEngineVersion(matchedInstalledVersion.version)"
+            >
+              切换到此版本
+            </button>
             <button
               v-else
               type="button"
@@ -185,7 +179,7 @@ async function handleCheckApp() {
       <div class="am-section-title">二、内网离线导入 (.zip)</div>
       <div class="am-group-card am-card-pad" style="margin-bottom: 14px">
         <div class="am-row-desc" style="margin-bottom: 8px">
-          适用于纯内网无网络机器：自动识别同目录 manifest 核验 SHA-256、重定位路径并探活激活
+          适用于无外网环境：选择本地引擎 .zip 压缩包导入
         </div>
         <div class="am-path-control">
           <n-input v-model:value="offlineZipPath" size="small" placeholder="选择本地引擎压缩包 (.zip)..." />
@@ -214,7 +208,7 @@ async function handleCheckApp() {
         </div>
         <div class="am-divider"></div>
         <div v-if="store.engineVersions.length === 0" class="am-card-pad am-row-desc">
-          当前 EnginesDir 下暂无版本化目录（若使用阶段 0.5 裸目录，可点此导包或继续使用）
+          暂未发现已安装引擎，可通过上方在线下载或离线导入
         </div>
         <template v-for="(v, i) in store.engineVersions" :key="v.version">
           <div v-if="i > 0" class="am-divider"></div>
