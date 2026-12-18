@@ -2,3 +2,4 @@ build/bin
 frontend/dist
 frontend/node_modules
 dist-engine
+frontend/package.json.md5
