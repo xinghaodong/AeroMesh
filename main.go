@@ -9,6 +9,7 @@ import (
 	"log"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 //go:embed all:frontend/dist
@@ -18,6 +19,7 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	notifier := notifications.New()
 	appService := NewApp(assets)
 
 	wailsApp := application.New(application.Options{
@@ -25,6 +27,7 @@ func main() {
 		Description: "AeroMesh - 实景三维重建工作台",
 		Icon:        appIcon,
 		Services: []application.Service{
+			application.NewService(notifier),
 			application.NewService(appService),
 		},
 		Assets: application.AssetOptions{
@@ -45,7 +48,7 @@ func main() {
 		URL:              "/",
 	})
 
-	appService.attachRuntime(wailsApp, mainWindow)
+	appService.attachRuntime(wailsApp, mainWindow, notifier)
 
 	if err := wailsApp.Run(); err != nil {
 		log.Fatal(err)

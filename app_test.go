@@ -1,0 +1,71 @@
+package main
+
+import (
+	"aeromesh/internal/tasks"
+	"strings"
+	"testing"
+)
+
+func TestAppTaskSinkDetectFinishedTransitions(t *testing.T) {
+	sink := &appTaskSink{
+		lastStatus: map[string]tasks.TaskState{
+			"done-old":  tasks.StateCompleted,
+			"run-1":     tasks.StateRunning,
+			"cancel-1":  tasks.StateRunning,
+			"failing-1": tasks.StateQueued,
+		},
+	}
+
+	got := sink.detectFinishedTransitions([]tasks.TaskRecord{
+		{ID: "done-old", Name: "历史任务", Status: tasks.StateCompleted},
+		{ID: "run-1", Name: "测区A", Status: tasks.StateCompleted, Has3DTiles: true},
+		{ID: "cancel-1", Name: "取消任务", Status: tasks.StateCanceled},
+		{ID: "failing-1", Name: "测区B", Status: tasks.StateFailed, Error: "disk full"},
+	})
+
+	if len(got) != 2 {
+		t.Fatalf("expected 2 transitions, got %d (%+v)", len(got), got)
+	}
+	if got[0].ID != "run-1" || got[1].ID != "failing-1" {
+		t.Fatalf("unexpected transitioned tasks: %+v", got)
+	}
+
+	// Second snapshot with identical terminal states must not re-notify.
+	again := sink.detectFinishedTransitions([]tasks.TaskRecord{
+		{ID: "done-old", Name: "历史任务", Status: tasks.StateCompleted},
+		{ID: "run-1", Name: "测区A", Status: tasks.StateCompleted, Has3DTiles: true},
+		{ID: "cancel-1", Name: "取消任务", Status: tasks.StateCanceled},
+		{ID: "failing-1", Name: "测区B", Status: tasks.StateFailed, Error: "disk full"},
+	})
+	if len(again) != 0 {
+		t.Fatalf("expected 0 duplicate transitions, got %d", len(again))
+	}
+}
+
+func TestBuildTaskNotificationContent(t *testing.T) {
+	title, body := buildTaskNotificationContent(tasks.TaskRecord{
+		Name:          "测试1",
+		Status:        tasks.StateCompleted,
+		Has3DTiles:    true,
+		HasDSM:        true,
+		HasOrthophoto: true,
+	})
+	if title != "建模完成：测试1" {
+		t.Fatalf("unexpected title: %q", title)
+	}
+	if body != "已生成：3D Tiles、DSM、正射 DOM" {
+		t.Fatalf("unexpected body: %q", body)
+	}
+
+	failTitle, failBody := buildTaskNotificationContent(tasks.TaskRecord{
+		Name:   "测试2",
+		Status: tasks.StateFailed,
+		Error:  strings.Repeat("错", 150),
+	})
+	if failTitle != "建模失败：测试2" {
+		t.Fatalf("unexpected fail title: %q", failTitle)
+	}
+	if !strings.HasSuffix(failBody, "...") || len([]rune(failBody)) != 123 {
+		t.Fatalf("expected truncated error body of 123 runes, got len=%d (%q)", len([]rune(failBody)), failBody)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // AppOverview provides runtime paths, persisted config, hardware resource plan, engine status, and task queue.
@@ -41,6 +42,7 @@ type AppOverview struct {
 type App struct {
 	wailsApp      *application.App
 	mainWindow    *application.WebviewWindow
+	notifier      *notifications.NotificationService
 	mu            sync.Mutex
 	store         *config.Store
 	cfg           config.AppConfig
@@ -53,11 +55,36 @@ type App struct {
 }
 
 type appTaskSink struct {
-	app *App
+	app        *App
+	mu         sync.Mutex
+	lastStatus map[string]tasks.TaskState
 }
 
 func (s *appTaskSink) OnTasksChanged(list []tasks.TaskRecord) {
+	finished := s.detectFinishedTransitions(list)
 	s.app.emitEvent("tasks:updated", list)
+	for _, rec := range finished {
+		s.app.notifyTaskFinished(rec)
+	}
+}
+
+func (s *appTaskSink) detectFinishedTransitions(list []tasks.TaskRecord) []tasks.TaskRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make(map[string]tasks.TaskState, len(list))
+	var finished []tasks.TaskRecord
+	for _, rec := range list {
+		next[rec.ID] = rec.Status
+		prev, seen := s.lastStatus[rec.ID]
+		if seen && prev == rec.Status {
+			continue
+		}
+		if rec.Status == tasks.StateCompleted || rec.Status == tasks.StateFailed {
+			finished = append(finished, rec)
+		}
+	}
+	s.lastStatus = next
+	return finished
 }
 
 func (s *appTaskSink) OnTaskLogs(taskID string, lines []string) {
@@ -92,13 +119,91 @@ func NewApp(embeddedAssets embed.FS) *App {
 		backend: engine.NewPortableBackend(),
 		viewer:  viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
 	}
-	a.tasks = tasks.NewManager(paths.WorkDir, &appTaskSink{app: a})
+	sink := &appTaskSink{
+		app:        a,
+		lastStatus: make(map[string]tasks.TaskState),
+	}
+	a.tasks = tasks.NewManager(paths.WorkDir, sink)
+	for _, rec := range a.tasks.List() {
+		sink.lastStatus[rec.ID] = rec.Status
+	}
 	return a
 }
 
-func (a *App) attachRuntime(wailsApp *application.App, mainWindow *application.WebviewWindow) {
+func (a *App) attachRuntime(wailsApp *application.App, mainWindow *application.WebviewWindow, notifier *notifications.NotificationService) {
 	a.wailsApp = wailsApp
 	a.mainWindow = mainWindow
+	a.notifier = notifier
+	if notifier != nil {
+		notifier.OnNotificationResponse(a.handleNotificationResponse)
+	}
+}
+
+func (a *App) handleNotificationResponse(result notifications.NotificationResult) {
+	if result.Error != nil {
+		return
+	}
+	if a.mainWindow != nil {
+		if a.mainWindow.IsMinimised() {
+			a.mainWindow.UnMinimise()
+		}
+		a.mainWindow.Show()
+		a.mainWindow.Focus()
+	}
+	if taskID, ok := result.Response.UserInfo["taskId"].(string); ok && taskID != "" {
+		a.emitEvent("task:focus", taskID)
+	}
+}
+
+func (a *App) notifyTaskFinished(rec tasks.TaskRecord) {
+	if a.notifier == nil {
+		return
+	}
+	title, body := buildTaskNotificationContent(rec)
+	opts := notifications.NotificationOptions{
+		ID:       fmt.Sprintf("aeromesh-task-%s-%s", rec.ID, rec.Status),
+		Title:    title,
+		Body:     body,
+		ThreadID: "aeromesh-tasks",
+		Data: map[string]any{
+			"taskId": rec.ID,
+		},
+	}
+	go func() {
+		_ = a.notifier.SendNotification(opts)
+	}()
+}
+
+func buildTaskNotificationContent(rec tasks.TaskRecord) (string, string) {
+	if rec.Status == tasks.StateCompleted {
+		var outputs []string
+		if rec.Has3DTiles {
+			outputs = append(outputs, "3D Tiles")
+		}
+		if rec.HasDSM {
+			outputs = append(outputs, "DSM")
+		}
+		if rec.HasDTM {
+			outputs = append(outputs, "DTM")
+		}
+		if rec.HasOrthophoto {
+			outputs = append(outputs, "正射 DOM")
+		}
+		body := "三维重建已完成，点击查看成果"
+		if len(outputs) > 0 {
+			body = "已生成：" + strings.Join(outputs, "、")
+		}
+		return fmt.Sprintf("建模完成：%s", rec.Name), body
+	}
+
+	errText := strings.TrimSpace(rec.Error)
+	if len([]rune(errText)) > 120 {
+		errText = string([]rune(errText)[:120]) + "..."
+	}
+	if errText == "" {
+		errText = "重建过程异常中断，点击查看控制台日志"
+	}
+	return fmt.Sprintf("建模失败：%s", rec.Name), errText
 }
 
 // ServiceStartup implements application.ServiceStartup.

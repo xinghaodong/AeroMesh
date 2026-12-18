@@ -331,6 +331,10 @@ export const useAppStore = defineStore('aeromesh', () => {
         const merged = existing.concat(payload.lines).slice(-1000)
         taskLogsMap.value = { ...taskLogsMap.value, [payload.taskId]: merged }
       })
+      Events.On('task:focus', (ev) => {
+        const taskId = ev?.data
+        if (taskId) selectTask(taskId)
+      })
       Events.On('updater:progress', (ev) => {
         const p = ev?.data
         updaterProgress.value = p
