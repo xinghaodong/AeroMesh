@@ -6,36 +6,48 @@ package main
 
 import (
 	"embed"
+	"log"
 
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
-func main() {
-	app := NewApp(assets)
+//go:embed build/appicon.png
+var appIcon []byte
 
-	err := wails.Run(&options.App{
-		Title:     "AeroMesh - 实景三维重建工作台",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  980,
-		MinHeight: 660,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
+func main() {
+	appService := NewApp(assets)
+
+	wailsApp := application.New(application.Options{
+		Name:        "AeroMesh",
+		Description: "AeroMesh - 实景三维重建工作台",
+		Icon:        appIcon,
+		Services: []application.Service{
+			application.NewService(appService),
 		},
-		BackgroundColour: &options.RGBA{R: 28, G: 28, B: 30, A: 1},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
-		Bind: []interface{}{
-			app,
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
 
-	if err != nil {
-		println("Error:", err.Error())
+	mainWindow := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "AeroMesh - 实景三维重建工作台",
+		Width:            1280,
+		Height:           820,
+		MinWidth:         980,
+		MinHeight:        660,
+		BackgroundColour: application.NewRGB(28, 28, 30),
+		URL:              "/",
+	})
+
+	appService.attachRuntime(wailsApp, mainWindow)
+
+	if err := wailsApp.Run(); err != nil {
+		log.Fatal(err)
 	}
 }

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-**AeroMesh** 是基于 **Go + Wails v2 + Vue 3 + Vite 8 + Naive UI + CesiumJS** 构建的跨平台（**Windows x64 / Linux x64**）无人机实景三维重建桌面端，面向**纯内网、无公网环境及本地高性能工作站**测绘作业场景。
+**AeroMesh** 是基于 **Go + Wails v3 + Vue 3 + Vite 8 + Naive UI + CesiumJS** 构建的跨平台（**Windows x64 / Linux x64**）无人机实景三维重建桌面端，面向**纯内网、无公网环境及本地高性能工作站**测绘作业场景。
 
 客户端主程序与重型建模引擎运行时（**ODX / NodeODX + Obj2Tiles + PoissonRecon**）完全解耦：支持硬件算力自适应调度、多任务持久化排队、离线 Cesium 3D Tiles（KTX2）预览、HTTP `Range` 断点续传下载引擎与内网 `.zip` 离线导入。
 
@@ -40,7 +40,7 @@ aeromesh/
 ├── app_updater.go              # 引擎管理抽屉 Wails 绑定方法（下载/导入/回滚/自检）
 ├── openfolder_*.go             # 跨平台打开本地文件夹实现（//go:build 条件编译）
 ├── go.mod / go.sum             # Go 模块依赖声明与加密校验锁文件
-├── wails.json                  # Wails 构建配置
+├── Taskfile.yml                # Wails v3 构建与任务编排配置
 ├── scripts/
 │   └── package_engine.ps1      # 精简引擎打包与 engine-manifest.json 清单生成脚本
 ├── internal/                   # Go 私有业务包（核心业务逻辑全部下沉于此）
@@ -56,13 +56,14 @@ aeromesh/
 │   ├── jsconfig.json           # JS 模块解析与 Wails 类型检查配置
 │   ├── vite.config.js          # Vite 8 MPA + NaiveUI 按需引入 + Cesium 资源拷贝
 │   ├── package.json            # vue 3 / vite 8 / naive-ui / pinia / cesium
-│   ├── wailsjs/                # Wails 自动生成的 Go <-> JS 桥接代码（禁止手改）
+│   ├── bindings/               # Wails v3 自动生成的 Go <-> JS 绑定代码（禁止手改）
 │   └── src/
 │       ├── components/         # TopBar、队列侧栏、任务详情、各功能抽屉与可拖拽终端
 │       ├── stores/appStore.js  # Pinia 全局状态与 Wails 运行时事件监听
 │       ├── viewer/             # 独立离线 CesiumJS 三维预览页
 │       └── types/wails.d.ts    # window.go / window.runtime 全局类型补充
-└── build/                      # 应用图标、Windows 清单与编译产物目录
+├── bin/                        # 编译生成的生产可执行文件与安装包
+└── build/                      # Wails v3 平台 Taskfile、应用图标与 Windows 打包清单
 ```
 
 ---
@@ -73,24 +74,28 @@ aeromesh/
 
 - **Go** `1.26+`（开发验证环境为 `1.27.5`）
 - **Node.js** `20+` 与 npm
-- **Wails CLI** `v2`（`go install github.com/wailsapp/wails/v2/cmd/wails@latest`）
+- **Wails CLI** `v3`（`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）
 - Windows 需自带 WebView2；Linux 需安装 `webkit2gtk`
 
 ### 常用命令
 
 ```bash
-# 1. 热更新调试（同时启动 Go 后端与 Vite 8 前端）
-wails dev
+# 1. 检查本地 Wails v3 环境与依赖
+wails3 doctor
 
-# 2. 运行 Go 静态检查与单元测试
+# 2. 热更新调试（同时启动 Go 后端与 Vite 8 前端）
+wails3 dev
+
+# 3. 运行 Go 静态检查与单元测试
 go vet ./internal/...
 go test -v -count=1 ./internal/...
 
-# 3. 修改/新增了 Go 导出方法后，重新生成 frontend/wailsjs 绑定
-wails generate module
+# 4. 修改/新增了 Go 导出方法后，重新生成 frontend/bindings 绑定
+wails3 generate bindings -clean=true
 
-# 4. 编译生产可执行程序（输出到 build/bin/aeromesh.exe）
-wails build -clean
+# 5. 编译生产可执行程序（输出到 bin/aeromesh.exe）与打包安装程序
+wails3 build
+wails3 package
 ```
 
 ### 打出精简引擎离线包（维护者使用）

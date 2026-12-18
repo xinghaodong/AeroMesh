@@ -15,22 +15,27 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // BrowseArchiveFile opens an OS file dialog filtered for local engine archives (.zip).
 func (a *App) BrowseArchiveFile(title, defaultDir string) (string, error) {
-	if a.ctx == nil {
+	if a.wailsApp == nil {
 		return "", errors.New("app context not ready")
 	}
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:            title,
-		DefaultDirectory: defaultDir,
-		Filters: []runtime.FileFilter{
-			{DisplayName: "引擎压缩包 (*.zip)", Pattern: "*.zip"},
-		},
-	})
+	dlg := a.wailsApp.Dialog.OpenFile().
+		CanChooseFiles(true).
+		CanChooseDirectories(false).
+		AddFilter("引擎压缩包 (*.zip)", "*.zip")
+	if title != "" {
+		dlg.SetTitle(title)
+	}
+	if defaultDir != "" {
+		dlg.SetDirectory(defaultDir)
+	}
+	if a.mainWindow != nil {
+		dlg.AttachToWindow(a.mainWindow)
+	}
+	return dlg.PromptForSingleSelection()
 }
 
 // GetEngineVersions lists all installed portable engine versions inside EnginesDir.

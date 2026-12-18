@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // AppOverview provides runtime paths, persisted config, hardware resource plan, engine status, and task queue.
@@ -39,7 +39,8 @@ type AppOverview struct {
 
 // App is the thin Wails frontend bridge delegating to internal packages.
 type App struct {
-	ctx           context.Context
+	wailsApp      *application.App
+	mainWindow    *application.WebviewWindow
 	mu            sync.Mutex
 	store         *config.Store
 	cfg           config.AppConfig
@@ -49,6 +50,28 @@ type App struct {
 	viewer        *viewer.Server
 	tasks         *tasks.Manager
 	installCancel context.CancelFunc
+}
+
+type appTaskSink struct {
+	app *App
+}
+
+func (s *appTaskSink) OnTasksChanged(list []tasks.TaskRecord) {
+	s.app.emitEvent("tasks:updated", list)
+}
+
+func (s *appTaskSink) OnTaskLogs(taskID string, lines []string) {
+	s.app.emitEvent("task:logs", map[string]any{
+		"taskId": taskID,
+		"lines":  lines,
+	})
+}
+
+func (s *appTaskSink) OnActiveCountChanged(activeCount int) {
+	s.app.mu.Lock()
+	prevent := s.app.cfg.PreventSleep
+	s.app.mu.Unlock()
+	engine.SetPreventSleep(activeCount > 0 && prevent)
 }
 
 // NewApp creates a new App instance with config store, hardware detection, engine backend, viewer, and task manager.
@@ -69,47 +92,38 @@ func NewApp(embeddedAssets embed.FS) *App {
 		backend: engine.NewPortableBackend(),
 		viewer:  viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
 	}
-	a.tasks = tasks.NewManager(paths.WorkDir, a)
+	a.tasks = tasks.NewManager(paths.WorkDir, &appTaskSink{app: a})
 	return a
 }
 
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-	_ = config.EnsureWorkspaceDirs(a.paths)
-	_ = a.viewer.Start()
+func (a *App) attachRuntime(wailsApp *application.App, mainWindow *application.WebviewWindow) {
+	a.wailsApp = wailsApp
+	a.mainWindow = mainWindow
 }
 
-func (a *App) shutdown(_ context.Context) {
+// ServiceStartup implements application.ServiceStartup.
+//
+//wails:ignore
+func (a *App) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+	_ = config.EnsureWorkspaceDirs(a.paths)
+	_ = a.viewer.Start()
+	return nil
+}
+
+// ServiceShutdown implements application.ServiceShutdown.
+//
+//wails:ignore
+func (a *App) ServiceShutdown() error {
 	engine.SetPreventSleep(false)
 	_ = a.backend.Stop()
 	_ = a.viewer.Stop()
+	return nil
 }
 
 func (a *App) emitEvent(name string, data ...any) {
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, name, data...)
+	if a.wailsApp != nil {
+		a.wailsApp.Event.Emit(name, data...)
 	}
-}
-
-// OnTasksChanged implements tasks.EventSink.
-func (a *App) OnTasksChanged(list []tasks.TaskRecord) {
-	a.emitEvent("tasks:updated", list)
-}
-
-// OnTaskLogs implements tasks.EventSink.
-func (a *App) OnTaskLogs(taskID string, lines []string) {
-	a.emitEvent("task:logs", map[string]any{
-		"taskId": taskID,
-		"lines":  lines,
-	})
-}
-
-// OnActiveCountChanged toggles Windows sleep prevention while tasks are queued or running.
-func (a *App) OnActiveCountChanged(activeCount int) {
-	a.mu.Lock()
-	prevent := a.cfg.PreventSleep
-	a.mu.Unlock()
-	engine.SetPreventSleep(activeCount > 0 && prevent)
 }
 
 // GetOverview returns application metadata, paths, resolved hardware plan, engine status, and task list.
@@ -135,14 +149,22 @@ func (a *App) GetOverview() AppOverview {
 
 // BrowseDirectory opens the native OS directory picker dialog.
 func (a *App) BrowseDirectory(title, currentDir string) (string, error) {
-	if a.ctx == nil {
+	if a.wailsApp == nil {
 		return "", errors.New("app context not ready")
 	}
-	opts := runtime.OpenDialogOptions{
-		Title:            title,
-		DefaultDirectory: currentDir,
+	dlg := a.wailsApp.Dialog.OpenFile().
+		CanChooseDirectories(true).
+		CanChooseFiles(false)
+	if title != "" {
+		dlg.SetTitle(title)
 	}
-	return runtime.OpenDirectoryDialog(a.ctx, opts)
+	if currentDir != "" {
+		dlg.SetDirectory(currentDir)
+	}
+	if a.mainWindow != nil {
+		dlg.AttachToWindow(a.mainWindow)
+	}
+	return dlg.PromptForSingleSelection()
 }
 
 // SaveSettings persists storage directories, concurrency/thread limits (0 = auto), and sleep guard settings.
@@ -364,8 +386,10 @@ func (a *App) OpenTaskPreview(taskID string) (string, error) {
 	if !ok {
 		return "", errors.New("本地预览服务尚未就绪")
 	}
-	if a.ctx != nil {
-		runtime.BrowserOpenURL(a.ctx, previewURL)
+	if a.wailsApp != nil {
+		if err := a.wailsApp.Browser.OpenURL(previewURL); err != nil {
+			return "", err
+		}
 	}
 	return previewURL, nil
 }

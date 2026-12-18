@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=AeroMesh
+Comment=AeroMesh 实景三维重建工作台
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/aeromesh %u
+Terminal=false
+Type=Application
+Icon=aeromesh
+Categories=Utility;
+StartupWMClass=aeromesh
+
+ 

@@ -5,6 +5,7 @@ import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
+import wails from '@wailsio/runtime/plugins/vite'
 
 function copyCesiumRuntimePlugin() {
   return {
@@ -30,8 +31,14 @@ function copyCesiumRuntimePlugin() {
 
 export default defineConfig({
   base: './',
+  server: {
+    host: '127.0.0.1',
+    port: Number(process.env.WAILS_VITE_PORT) || 9245,
+    strictPort: true
+  },
   plugins: [
     vue(),
+    wails('./bindings'),
     AutoImport({
       imports: [
         'vue',

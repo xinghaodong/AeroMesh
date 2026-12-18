@@ -1,4 +1,7 @@
+bin
 build/bin
+*.syso
+.task
 frontend/dist
 frontend/node_modules
 dist-engine

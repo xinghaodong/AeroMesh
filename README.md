@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-**AeroMesh** is a cross-platform desktop workbench (**Windows x64 / Linux x64**) for drone photogrammetry & 3D reconstruction, built with **Go + Wails v2 + Vue 3 + Vite 8 + Naive UI + CesiumJS**.
+**AeroMesh** is a cross-platform desktop workbench (**Windows x64 / Linux x64**) for drone photogrammetry & 3D reconstruction, built with **Go + Wails v3 + Vue 3 + Vite 8 + Naive UI + CesiumJS**.
 
 It decouples the lightweight desktop shell (~tens of MB) from the heavy photogrammetry engine runtime (**ODX / NodeODX + Obj2Tiles + PoissonRecon**), features automatic CPU/RAM concurrency scheduling, persistent multi-task queueing, offline 3D Tiles (KTX2) Cesium inspection, HTTP `Range` resumable engine downloads, and air-gapped intranet `.zip` engine import.
 
@@ -40,7 +40,7 @@ aeromesh/
 ├── app_updater.go              # Wails-bound engine manager & app update check APIs
 ├── openfolder_*.go             # Cross-platform OS file explorer launcher (//go:build)
 ├── go.mod / go.sum             # Go module manifest & cryptographic dependency checksums
-├── wails.json                  # Wails build configuration
+├── Taskfile.yml                # Wails v3 build & task configuration
 ├── scripts/
 │   └── package_engine.ps1      # Trimmed engine archive & engine-manifest.json generator
 ├── internal/                   # Private Go business packages
@@ -56,13 +56,14 @@ aeromesh/
 │   ├── jsconfig.json           # JS module & Wails typing check configuration
 │   ├── vite.config.js          # Vite 8 MPA + NaiveUI auto-import + Cesium runtime copy
 │   ├── package.json            # vue 3, vite 8, naive-ui, pinia, cesium
-│   ├── wailsjs/                # Auto-generated Go <-> JS bindings (do not edit manually)
+│   ├── bindings/               # Auto-generated Go <-> JS bindings (do not edit manually)
 │   └── src/
 │       ├── components/         # TopBar, TaskQueueSidebar, TaskDetailPanel, Drawers, Terminal
 │       ├── stores/appStore.js  # Pinia store & Wails runtime event listeners
 │       ├── viewer/             # Standalone offline CesiumJS 3D Tiles viewer app
 │       └── types/wails.d.ts    # Type declarations for window.go / window.runtime
-└── build/                      # App icons, Windows manifest, and compiled binaries
+├── bin/                        # Compiled production binaries & installers
+└── build/                      # Wails v3 Taskfiles, app icons, Windows manifest & NSIS scripts
 ```
 
 ---
@@ -73,24 +74,28 @@ aeromesh/
 
 - **Go** `1.26+` (developed on `1.27.5`)
 - **Node.js** `20+` & npm
-- **Wails CLI** `v2` (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
+- **Wails CLI** `v3` (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`)
 - Windows: WebView2 Runtime (pre-installed on Windows 10/11); Linux: `webkit2gtk`
 
 ### Common Commands
 
 ```bash
-# 1. Start hot-reload desktop development (Go backend + Vite 8 frontend)
-wails dev
+# 1. Verify local Wails v3 toolchain & dependencies
+wails3 doctor
 
-# 2. Run Go unit tests & static checks
+# 2. Start hot-reload desktop development (Go backend + Vite 8 frontend)
+wails3 dev
+
+# 3. Run Go unit tests & static checks
 go vet ./internal/...
 go test -v -count=1 ./internal/...
 
-# 3. Regenerate Wails JS bindings after adding/modifying exported Go methods
-wails generate module
+# 4. Regenerate Wails v3 JS bindings after adding/modifying exported Go methods
+wails3 generate bindings -clean=true
 
-# 4. Build production binary (output: build/bin/aeromesh.exe)
-wails build -clean
+# 5. Build production binary (output: bin/aeromesh.exe) & Windows installer
+wails3 build
+wails3 package
 ```
 
 ### Packaging a Portable Engine Bundle (Maintainers)

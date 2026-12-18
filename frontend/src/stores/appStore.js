@@ -23,8 +23,8 @@ import {
   StopEngine,
   SwitchEngineVersion,
   BrowseArchiveFile
-} from '../../wailsjs/go/main/App'
-import { EventsOn } from '../../wailsjs/runtime/runtime'
+} from '../../bindings/aeromesh/app'
+import { Events } from '@wailsio/runtime'
 
 export const useAppStore = defineStore('aeromesh', () => {
   const savedTheme = localStorage.getItem('aeromesh-theme')
@@ -305,14 +305,18 @@ export const useAppStore = defineStore('aeromesh', () => {
     if (listenersBound) return
     listenersBound = true
     try {
-      EventsOn('engine:log', (line) => {
+      Events.On('engine:log', (ev) => {
+        const line = ev?.data
+        if (line === undefined) return
         engineLogs.value.push(line)
         if (engineLogs.value.length > 600) engineLogs.value.shift()
       })
-      EventsOn('engine:status', (st) => {
-        if (overview.value) overview.value.engineStatus = st
+      Events.On('engine:status', (ev) => {
+        const st = ev?.data
+        if (overview.value && st) overview.value.engineStatus = st
       })
-      EventsOn('tasks:updated', (list) => {
+      Events.On('tasks:updated', (ev) => {
+        const list = ev?.data
         tasks.value = list || []
         if (!selectedTaskId.value && tasks.value.length > 0) {
           selectTask(tasks.value[0].id)
@@ -320,13 +324,15 @@ export const useAppStore = defineStore('aeromesh', () => {
           selectTask(tasks.value[0]?.id || '')
         }
       })
-      EventsOn('task:logs', (ev) => {
-        if (!ev?.taskId || !Array.isArray(ev?.lines)) return
-        const existing = taskLogsMap.value[ev.taskId] || []
-        const merged = existing.concat(ev.lines).slice(-1000)
-        taskLogsMap.value = { ...taskLogsMap.value, [ev.taskId]: merged }
+      Events.On('task:logs', (ev) => {
+        const payload = ev?.data
+        if (!payload?.taskId || !Array.isArray(payload?.lines)) return
+        const existing = taskLogsMap.value[payload.taskId] || []
+        const merged = existing.concat(payload.lines).slice(-1000)
+        taskLogsMap.value = { ...taskLogsMap.value, [payload.taskId]: merged }
       })
-      EventsOn('updater:progress', (p) => {
+      Events.On('updater:progress', (ev) => {
+        const p = ev?.data
         updaterProgress.value = p
         if (p?.phase === 'canceled') {
           updaterBusy.value = false
@@ -334,7 +340,8 @@ export const useAppStore = defineStore('aeromesh', () => {
           updaterNotice.value = p.message || '下载已暂停'
         }
       })
-      EventsOn('updater:done', async (res) => {
+      Events.On('updater:done', async (ev) => {
+        const res = ev?.data
         updaterBusy.value = false
         updaterMode.value = ''
         updaterProgress.value = { phase: 'done', version: res?.version, percent: 100, message: '引擎已就绪' }
@@ -345,7 +352,8 @@ export const useAppStore = defineStore('aeromesh', () => {
         await refreshAll()
         await refreshEngineVersions()
       })
-      EventsOn('updater:error', (msg) => {
+      Events.On('updater:error', (ev) => {
+        const msg = ev?.data
         updaterBusy.value = false
         updaterMode.value = ''
         updaterError.value = String(msg || '引擎安装失败')
