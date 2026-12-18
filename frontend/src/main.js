@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import './theme/fonts'
 import App from './App.vue'
 import './style.css'
 

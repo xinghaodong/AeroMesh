@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
 import { useAppStore } from './stores/appStore'
+import { APP_FONT_FAMILY } from './theme/fonts'
 import TopBar from './components/TopBar.vue'
 import TaskQueueSidebar from './components/TaskQueueSidebar.vue'
 import TaskDetailPanel from './components/TaskDetailPanel.vue'
@@ -22,6 +23,7 @@ const themeOverrides = computed(() => {
   const accentPressed = dark ? '#0071E3' : '#0055B8'
   return {
     common: {
+      fontFamily: APP_FONT_FAMILY,
       primaryColor: accent,
       primaryColorHover: accentHover,
       primaryColorPressed: accentPressed,

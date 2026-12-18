@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { darkTheme, zhCN } from 'naive-ui'
 import { CubeOutline, LocateOutline } from '@vicons/ionicons5'
+import { APP_FONT_FAMILY } from '../theme/fonts'
 
 const loading = ref(true)
 const statusText = ref('初始化中...')
@@ -24,6 +25,7 @@ let pcTileset = null
 
 const themeOverrides = computed(() => ({
   common: {
+    fontFamily: APP_FONT_FAMILY,
     primaryColor: '#0A84FF',
     borderRadius: '8px'
   }
@@ -227,7 +229,7 @@ onBeforeUnmount(() => {
   height: 100vh;
   overflow: hidden;
   background: #14161b;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--am-font-sans, sans-serif);
 }
 
 .cesium-box {

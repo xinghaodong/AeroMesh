@@ -1,12 +1,35 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useAppStore } from '../stores/appStore'
 
+const DEFAULT_ENGINE_MANIFEST_URL =
+  'https://github.com/xinghaodong/AeroMesh/releases/latest/download/engine-manifest.json'
+
 const store = useAppStore()
-const manifestUrl = ref('')
+const manifestUrl = ref(DEFAULT_ENGINE_MANIFEST_URL)
 const fetchedManifest = ref(null)
 const appManifestUrl = ref('')
 const offlineZipPath = ref('')
+
+const enginesDir = computed(() => store.overview?.config?.enginesDir || '')
+
+const matchedInstalledVersion = computed(() => {
+  const ver = fetchedManifest.value?.version?.trim()
+  if (!ver) return null
+  return store.engineVersions.find((v) => v.version === ver) || null
+})
+
+// 若远程与本地都记录了 SHA-256 且一致（或任一方未记录），视为同构建已安装，避免重复下载。
+const isSameBuildInstalled = computed(() => {
+  const installed = matchedInstalledVersion.value
+  const remote = fetchedManifest.value
+  if (!installed || !remote) return false
+  const localSha = (installed.sha256 || '').trim().toLowerCase()
+  const remoteSha = (remote.sha256 || '').trim().toLowerCase()
+  return !localSha || !remoteSha || localSha === remoteSha
+})
+
+const onlineDownloadInProgress = computed(() => store.updaterBusy && store.updaterMode === 'online')
 
 watch(
   () => store.showEngineManager,
@@ -45,6 +68,16 @@ async function handleImportZip() {
   await store.importLocalEngine(offlineZipPath.value)
 }
 
+async function handleOpenFolder(dir) {
+  store.updaterError = ''
+  const errMsg = await store.openFolder(dir)
+  if (errMsg) store.updaterError = `打开目录失败：${errMsg}`
+}
+
+function resetManifestUrl() {
+  manifestUrl.value = DEFAULT_ENGINE_MANIFEST_URL
+}
+
 async function handleCheckApp() {
   await store.checkAppUpdate(appManifestUrl.value.trim())
 }
@@ -72,7 +105,16 @@ async function handleCheckApp() {
           填写 GitHub Release 或内网镜像的 engine-manifest.json 地址（支持 HTTP Range 断点续传与 SHA-256 校验）
         </div>
         <div class="am-path-control">
-          <n-input v-model:value="manifestUrl" size="small" placeholder="https://.../engine-manifest.json" />
+          <n-input v-model:value="manifestUrl" size="small" :placeholder="DEFAULT_ENGINE_MANIFEST_URL" />
+          <button
+            v-if="manifestUrl.trim() !== DEFAULT_ENGINE_MANIFEST_URL"
+            type="button"
+            class="am-pill-btn"
+            :disabled="store.updaterBusy"
+            @click="resetManifestUrl"
+          >
+            默认地址
+          </button>
           <button type="button" class="am-pill-btn" :disabled="store.updaterBusy" @click="handleCheckRemoteManifest">
             拉取清单
           </button>
@@ -80,21 +122,44 @@ async function handleCheckApp() {
 
         <div v-if="fetchedManifest" style="margin-top: 10px">
           <div class="am-between">
-            <span class="am-row-title">版本 {{ fetchedManifest.version }} ({{ fetchedManifest.engineType }})</span>
+            <div class="am-row-compact">
+              <span class="am-row-title">版本 {{ fetchedManifest.version }} ({{ fetchedManifest.engineType }})</span>
+              <span v-if="isSameBuildInstalled && matchedInstalledVersion?.isActive" class="am-chip ok">当前已安装</span>
+              <span v-else-if="isSameBuildInstalled" class="am-chip">本地已下载</span>
+              <span v-else-if="matchedInstalledVersion" class="am-chip">远程校验有更新</span>
+            </div>
             <span class="am-small am-secondary">{{ formatMB(fetchedManifest.size) }}</span>
           </div>
           <div v-if="fetchedManifest.notes" class="am-row-desc">{{ fetchedManifest.notes }}</div>
           <div class="am-action-bar" style="margin-top: 10px">
+            <template v-if="onlineDownloadInProgress">
+              <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
+              <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineEngineInstall">
+                暂停下载 (保留断点)
+              </button>
+            </template>
+            <template v-else-if="isSameBuildInstalled">
+              <button v-if="matchedInstalledVersion?.isActive" type="button" class="am-pill-btn" disabled>
+                当前版本已安装
+              </button>
+              <button
+                v-else
+                type="button"
+                class="am-pill-btn solid-accent"
+                :disabled="store.isEngineRunning || store.updaterBusy"
+                @click="store.switchEngineVersion(matchedInstalledVersion.version)"
+              >
+                切换到此版本
+              </button>
+            </template>
             <button
+              v-else
               type="button"
               class="am-pill-btn solid-accent"
               :disabled="store.updaterBusy"
-              @click="store.startOnlineEngineInstall(manifestUrl)"
+              @click="store.startOnlineEngineInstall(manifestUrl.trim())"
             >
-              {{ store.updaterBusy && store.updaterMode === 'online' ? '安装中...' : '下载并安装此版本' }}
-            </button>
-            <button v-if="store.updaterBusy && store.updaterMode === 'online'" type="button" class="am-pill-btn danger" @click="store.cancelOnlineEngineInstall">
-              暂停下载 (保留断点)
+              {{ matchedInstalledVersion ? '更新并覆盖安装' : '下载并安装此版本' }}
             </button>
           </div>
         </div>
@@ -138,26 +203,38 @@ async function handleCheckApp() {
 
       <div class="am-section-title">三、已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
       <div class="am-group-card" style="margin-bottom: 14px">
+        <div class="am-form-row compact">
+          <div style="min-width: 0; flex: 1">
+            <div class="am-row-title">引擎安装目录 (EnginesDir)</div>
+            <div class="am-row-desc am-mono" style="word-break: break-all">{{ enginesDir || '未配置目录' }}</div>
+          </div>
+          <button type="button" class="am-pill-btn" :disabled="!enginesDir" @click="handleOpenFolder(enginesDir)">
+            打开目录
+          </button>
+        </div>
+        <div class="am-divider"></div>
         <div v-if="store.engineVersions.length === 0" class="am-card-pad am-row-desc">
           当前 EnginesDir 下暂无版本化目录（若使用阶段 0.5 裸目录，可点此导包或继续使用）
         </div>
         <template v-for="(v, i) in store.engineVersions" :key="v.version">
           <div v-if="i > 0" class="am-divider"></div>
           <div class="am-form-row compact">
-            <div style="min-width: 0">
+            <div style="min-width: 0; flex: 1">
               <div class="am-row-compact">
                 <span class="am-row-title">{{ v.version }}</span>
                 <span v-if="v.isActive" class="am-chip ok">当前使用</span>
                 <span v-else-if="v.isPrevious" class="am-chip">回滚备份</span>
               </div>
               <div class="am-row-desc">{{ formatMB(v.sizeBytes) }} · {{ v.engineType }}</div>
+              <div v-if="v.path" class="am-row-desc am-mono" style="word-break: break-all">{{ v.path }}</div>
             </div>
             <div class="am-row-compact">
+              <button v-if="v.path" type="button" class="am-pill-btn" @click="handleOpenFolder(v.path)">打开</button>
               <button
                 v-if="!v.isActive"
                 type="button"
                 class="am-pill-btn"
-                :disabled="store.isEngineRunning"
+                :disabled="store.isEngineRunning || store.updaterBusy"
                 @click="store.switchEngineVersion(v.version)"
               >
                 切换
@@ -166,6 +243,7 @@ async function handleCheckApp() {
                 v-if="!v.isActive"
                 type="button"
                 class="am-pill-btn danger"
+                :disabled="store.updaterBusy"
                 @click="store.deleteEngineVersion(v.version)"
               >
                 清理

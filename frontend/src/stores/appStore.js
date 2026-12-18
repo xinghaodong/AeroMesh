@@ -171,11 +171,14 @@ export const useAppStore = defineStore('aeromesh', () => {
   }
 
   async function openFolder(dir) {
-    if (!dir) return
+    if (!dir) return '目录路径为空'
     try {
       await OpenFolder(dir)
+      return ''
     } catch (err) {
-      engineLogs.value.push(`[ERROR] 打开目录失败: ${err?.message || err}`)
+      const msg = err?.message || String(err)
+      engineLogs.value.push(`[ERROR] 打开目录失败: ${msg}`)
+      return msg
     }
   }
 
