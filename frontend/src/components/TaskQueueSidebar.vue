@@ -1,0 +1,64 @@
+<script setup>
+import { RefreshOutline } from '@vicons/ionicons5'
+import { useAppStore } from '../stores/appStore'
+
+const store = useAppStore()
+
+function stateMeta(task) {
+  switch (task.status) {
+    case 'waiting':
+      return { label: '排队等上传', dot: 'var(--am-text-tertiary)' }
+    case 'uploading':
+      return { label: `上传 ${task.uploadDone}/${task.uploadTotal}`, dot: 'var(--am-accent)' }
+    case 'queued':
+      return { label: '队列等待中', dot: 'var(--am-orange)' }
+    case 'running':
+      return { label: `重建 ${Math.round(task.progress || 0)}%`, dot: 'var(--am-accent)' }
+    case 'completed':
+      return { label: '已完成', dot: 'var(--am-green)' }
+    case 'canceled':
+      return { label: '已取消', dot: 'var(--am-text-tertiary)' }
+    default:
+      return { label: '失败', dot: 'var(--am-red)' }
+  }
+}
+</script>
+
+<template>
+  <aside class="am-sidebar">
+    <div class="am-sidebar-header">
+      <span>任务队列 ({{ store.tasks.length }})</span>
+      <div class="am-row-compact">
+        <span v-if="store.activeQueueCount > 0" class="am-active-pill">{{ store.activeQueueCount }} 进行中</span>
+        <button type="button" class="am-icon-btn small" title="刷新列表" @click="store.refreshAll">
+          <n-icon size="13"><RefreshOutline /></n-icon>
+        </button>
+      </div>
+    </div>
+
+    <div class="am-task-list">
+      <div
+        v-for="item in store.tasks"
+        :key="item.id"
+        class="am-sidebar-item"
+        :class="{ active: store.selectedTaskId === item.id }"
+        @click="store.selectTask(item.id)"
+      >
+        <div class="am-sidebar-item-top">
+          <span class="am-item-name" :title="item.name">{{ item.name }}</span>
+          <span class="am-dot" :style="{ backgroundColor: stateMeta(item).dot }"></span>
+        </div>
+        <div class="am-sidebar-item-sub">
+          <span>{{ stateMeta(item).label }}</span>
+          <span v-if="item.has3DTiles || item.hasDsm || item.hasOrthophoto">
+            · {{ [item.has3DTiles && '3D', item.hasDsm && 'DSM', item.hasOrthophoto && 'DOM'].filter(Boolean).join('/') }}
+          </span>
+        </div>
+      </div>
+
+      <div v-if="store.tasks.length === 0" class="am-sidebar-empty">
+        队列暂无任务
+      </div>
+    </div>
+  </aside>
+</template>

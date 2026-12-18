@@ -1,0 +1,696 @@
+// 文件说明：AeroMesh 多任务持久化队列与状态调度中枢（对应前端左侧任务列表与日志面板）。
+// 核心职责：
+// 1. 维护 tasks.json 持久化队列，软件重启后自动恢复历史工程或继续接管引擎中的任务；
+// 2. 通过 goroutine 启动后台单线程串行“上传工人”（避免多任务同时拷贝海量照片把磁盘打满）+ 定时状态轮询；
+// 3. 自动扫描成品目录识别 3D Tiles（KTX2）、DSM、DTM、正射 DOM 等交付物，并为每个任务保留独立环形日志缓存。
+
+package tasks
+
+import (
+	"aeromesh/internal/engine"
+	"aeromesh/internal/nodeodx"
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// TaskState represents the lifecycle state of a reconstruction job in AeroMesh.
+type TaskState string
+
+const (
+	StateWaiting   TaskState = "waiting"
+	StateUploading TaskState = "uploading"
+	StateQueued    TaskState = "queued"
+	StateRunning   TaskState = "running"
+	StateCompleted TaskState = "completed"
+	StateFailed    TaskState = "failed"
+	StateCanceled  TaskState = "canceled"
+)
+
+// TaskRecord persists metadata and live status for a single reconstruction job.
+type TaskRecord struct {
+	ID            string    `json:"id"`
+	NodeUUID      string    `json:"nodeUuid,omitempty"`
+	Name          string    `json:"name"`
+	PhotoDir      string    `json:"photoDir"`
+	Preset        string    `json:"preset"`
+	Status        TaskState `json:"status"`
+	Progress      float64   `json:"progress"`
+	UploadDone    int       `json:"uploadDone"`
+	UploadTotal   int       `json:"uploadTotal"`
+	ImagesCount   int       `json:"imagesCount"`
+	CreatedAt     int64     `json:"createdAt"`
+	FinishedAt    int64     `json:"finishedAt,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	OutputDir     string    `json:"outputDir,omitempty"`
+	Has3DTiles    bool      `json:"has3DTiles"`
+	HasDSM        bool      `json:"hasDsm"`
+	HasDTM        bool      `json:"hasDtm"`
+	HasOrthophoto bool      `json:"hasOrthophoto"`
+}
+
+// EventSink notifies the desktop frontend when task list or logs update.
+type EventSink interface {
+	OnTasksChanged(tasks []TaskRecord)
+	OnTaskLogs(taskID string, lines []string)
+	OnActiveCountChanged(activeCount int)
+}
+
+type uploadJob struct {
+	taskID     string
+	images     []string
+	maxConc    int
+	preset     string
+	client     *nodeodx.Client
+	cancelChan chan struct{}
+}
+
+// Manager coordinates multi-task queuing, serial streaming uploads, NodeODX polling, and persistence.
+type Manager struct {
+	mu       sync.RWMutex
+	workDir  string
+	dataDir  string
+	tasks    map[string]*TaskRecord
+	logs     map[string]*engine.RingLog
+	cancels  map[string]context.CancelFunc
+	uploadCh chan uploadJob
+	sink     EventSink
+}
+
+// NewManager initializes a Manager anchored to workDir and starts its upload queue worker.
+func NewManager(workDir string, sink EventSink) *Manager {
+	m := &Manager{
+		workDir:  filepath.Clean(workDir),
+		dataDir:  filepath.Join(filepath.Clean(workDir), "data"),
+		tasks:    make(map[string]*TaskRecord),
+		logs:     make(map[string]*engine.RingLog),
+		cancels:  make(map[string]context.CancelFunc),
+		uploadCh: make(chan uploadJob, 128),
+		sink:     sink,
+	}
+	_ = m.Reload(workDir)
+	go m.uploadWorker()
+	return m
+}
+
+// Reload switches storage paths, loads tasks.json, and discovers existing DataDir tasks.
+func (m *Manager) Reload(workDir string) error {
+	m.mu.Lock()
+	m.workDir = filepath.Clean(workDir)
+	m.dataDir = filepath.Join(m.workDir, "data")
+	m.tasks = make(map[string]*TaskRecord)
+	m.logs = make(map[string]*engine.RingLog)
+
+	metaPath := filepath.Join(m.workDir, "tasks.json")
+	if raw, err := os.ReadFile(metaPath); err == nil {
+		var list []TaskRecord
+		if uerr := json.Unmarshal(raw, &list); uerr == nil {
+			for i := range list {
+				rec := list[i]
+				if isActiveState(rec.Status) {
+					rec.Status = StateFailed
+					if rec.Error == "" {
+						rec.Error = "应用重启导致任务中断"
+					}
+					rec.FinishedAt = time.Now().UnixMilli()
+				}
+				m.refreshArtifactsLocked(&rec)
+				copyRec := rec
+				m.tasks[rec.ID] = &copyRec
+			}
+		}
+	}
+
+	m.scanDataDirLocked()
+	_ = m.saveLocked()
+	snapshot := m.sortedSnapshotLocked()
+	m.mu.Unlock()
+
+	if m.sink != nil {
+		m.sink.OnTasksChanged(snapshot)
+		m.sink.OnActiveCountChanged(0)
+	}
+	return nil
+}
+
+// List returns all known tasks sorted with active tasks first and newest first.
+func (m *Manager) List() []TaskRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rec := range m.tasks {
+		if rec.Status == StateCompleted || rec.Status == StateRunning {
+			m.refreshArtifactsLocked(rec)
+		}
+	}
+	return m.sortedSnapshotLocked()
+}
+
+// Get returns a copy of the TaskRecord for taskID if present.
+func (m *Manager) Get(taskID string) (TaskRecord, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		return TaskRecord{}, false
+	}
+	return *rec, true
+}
+
+// Logs returns recent log lines for taskID, falling back to persisted task_output.txt on disk.
+func (m *Manager) Logs(taskID string) []string {
+	m.mu.RLock()
+	ring := m.logs[taskID]
+	rec := m.tasks[taskID]
+	var outDir string
+	if rec != nil {
+		outDir = rec.OutputDir
+	}
+	m.mu.RUnlock()
+
+	if ring != nil {
+		snap := ring.Snapshot()
+		if len(snap) > 0 {
+			return snap
+		}
+	}
+	if outDir != "" {
+		return readTailLines(filepath.Join(outDir, "task_output.txt"), 400)
+	}
+	return nil
+}
+
+// ClearLogs empties the in-memory log buffer for taskID.
+func (m *Manager) ClearLogs(taskID string) {
+	m.mu.Lock()
+	if ring := m.logs[taskID]; ring != nil {
+		ring.Clear()
+	}
+	m.mu.Unlock()
+}
+
+// Enqueue adds a new task into the queue without blocking on image upload.
+func (m *Manager) Enqueue(client *nodeodx.Client, name, photoDir, preset string, images []string, maxConc int) (TaskRecord, error) {
+	if client == nil {
+		return TaskRecord{}, errors.New("引擎客户端未就绪")
+	}
+	if len(images) == 0 {
+		return TaskRecord{}, errors.New("未找到有效航拍图片")
+	}
+	cleanPhoto := filepath.Clean(photoDir)
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = filepath.Base(cleanPhoto)
+	}
+	if preset != "fast" {
+		preset = "standard"
+	}
+	if maxConc <= 0 {
+		maxConc = 8
+	}
+
+	id := newShortID()
+	rec := TaskRecord{
+		ID:          id,
+		Name:        cleanName,
+		PhotoDir:    cleanPhoto,
+		Preset:      preset,
+		Status:      StateWaiting,
+		UploadTotal: len(images),
+		ImagesCount: len(images),
+		CreatedAt:   time.Now().UnixMilli(),
+	}
+
+	m.mu.Lock()
+	m.tasks[id] = &rec
+	m.logs[id] = engine.NewRingLog(1000)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s）", cleanName, len(images), preset))
+	m.notifyChange()
+
+	m.uploadCh <- uploadJob{
+		taskID:  id,
+		images:  images,
+		maxConc: maxConc,
+		preset:  preset,
+		client:  client,
+	}
+	return rec, nil
+}
+
+// Cancel cancels a waiting, uploading, queued, or running task.
+func (m *Manager) Cancel(taskID string, client *nodeodx.Client) error {
+	m.mu.Lock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("任务不存在")
+	}
+	nodeUUID := rec.NodeUUID
+	status := rec.Status
+	cancelFn := m.cancels[taskID]
+	if status == StateWaiting || status == StateUploading {
+		rec.Status = StateCanceled
+		rec.FinishedAt = time.Now().UnixMilli()
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+
+	if cancelFn != nil {
+		cancelFn()
+	}
+	if nodeUUID != "" && client != nil && (status == StateQueued || status == StateRunning) {
+		if err := client.CancelTask(context.Background(), nodeUUID); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		if cur, exists := m.tasks[taskID]; exists {
+			cur.Status = StateCanceled
+			cur.FinishedAt = time.Now().UnixMilli()
+			_ = m.saveLocked()
+		}
+		m.mu.Unlock()
+	}
+	m.appendLog(taskID, "[AeroMesh] 已请求取消任务")
+	m.notifyChange()
+	return nil
+}
+
+// Remove deletes a non-running task record (and requests NodeODX removal if present).
+func (m *Manager) Remove(taskID string, client *nodeodx.Client) error {
+	m.mu.Lock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	if isActiveState(rec.Status) {
+		m.mu.Unlock()
+		return errors.New("请先取消运行中或排队中的任务后再移除")
+	}
+	nodeUUID := rec.NodeUUID
+	delete(m.tasks, taskID)
+	delete(m.logs, taskID)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	if nodeUUID != "" && client != nil {
+		_ = client.RemoveTask(context.Background(), nodeUUID)
+	}
+	m.notifyChange()
+	return nil
+}
+
+func (m *Manager) uploadWorker() {
+	for job := range m.uploadCh {
+		m.executeUploadAndTrack(job)
+	}
+}
+
+func (m *Manager) executeUploadAndTrack(job uploadJob) {
+	m.mu.Lock()
+	rec, ok := m.tasks[job.taskID]
+	if !ok || rec.Status == StateCanceled {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancels[job.taskID] = cancel
+	rec.Status = StateUploading
+	recName := rec.Name
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	m.notifyChange()
+	m.appendLog(job.taskID, fmt.Sprintf("[AeroMesh] 开始创建 NodeODX 任务并流式上传 %d 张照片...", len(job.images)))
+
+	opts := PresetOptions(job.preset, job.maxConc)
+	nodeUUID, err := job.client.InitTask(ctx, recName, opts)
+	if err != nil {
+		m.markUploadFailure(job.taskID, cancel, err)
+		return
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.tasks[job.taskID]; exists {
+		cur.NodeUUID = nodeUUID
+		cur.OutputDir = filepath.Join(m.dataDir, nodeUUID)
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+
+	err = job.client.UploadImages(ctx, nodeUUID, job.images, func(up, tot int) {
+		m.mu.Lock()
+		if cur, exists := m.tasks[job.taskID]; exists {
+			cur.UploadDone = up
+			cur.UploadTotal = tot
+		}
+		m.mu.Unlock()
+		m.notifyChange()
+	})
+	if err != nil {
+		m.markUploadFailure(job.taskID, cancel, err)
+		return
+	}
+
+	if err := job.client.CommitTask(ctx, nodeUUID); err != nil {
+		m.markUploadFailure(job.taskID, cancel, err)
+		return
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
+		cur.Status = StateQueued
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	m.appendLog(job.taskID, fmt.Sprintf("[AeroMesh] 照片上传完成，已交由引擎队列调度 (UUID=%s)", nodeUUID))
+	m.notifyChange()
+
+	go m.pollTaskLoop(ctx, cancel, job.taskID, nodeUUID, job.client)
+}
+
+func (m *Manager) markUploadFailure(taskID string, cancel context.CancelFunc, err error) {
+	cancel()
+	m.mu.Lock()
+	delete(m.cancels, taskID)
+	if cur, exists := m.tasks[taskID]; exists && cur.Status != StateCanceled {
+		if errors.Is(err, context.Canceled) {
+			cur.Status = StateCanceled
+		} else {
+			cur.Status = StateFailed
+			cur.Error = err.Error()
+		}
+		cur.FinishedAt = time.Now().UnixMilli()
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	m.appendLog(taskID, "[ERROR] "+err.Error())
+	m.notifyChange()
+}
+
+func (m *Manager) pollTaskLoop(ctx context.Context, cancel context.CancelFunc, taskID, nodeUUID string, client *nodeodx.Client) {
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		delete(m.cancels, taskID)
+		m.mu.Unlock()
+	}()
+
+	lastLine := 0
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		info, ierr := client.GetTaskInfo(context.Background(), nodeUUID)
+		lines, lerr := client.GetTaskOutput(context.Background(), nodeUUID, lastLine)
+		if lerr == nil && len(lines) > 0 {
+			lastLine += len(lines)
+			m.appendLogs(taskID, lines)
+		}
+
+		if ierr == nil {
+			m.mu.Lock()
+			cur, exists := m.tasks[taskID]
+			if !exists {
+				m.mu.Unlock()
+				return
+			}
+			cur.Progress = info.Progress
+			switch info.Status.Code {
+			case 10:
+				cur.Status = StateQueued
+			case 20:
+				cur.Status = StateRunning
+			case 30:
+				cur.Status = StateFailed
+				cur.Error = info.Status.ErrorMessage
+				cur.FinishedAt = time.Now().UnixMilli()
+			case 40:
+				cur.Status = StateCompleted
+				cur.Progress = 100
+				cur.FinishedAt = time.Now().UnixMilli()
+			case 50:
+				cur.Status = StateCanceled
+				cur.FinishedAt = time.Now().UnixMilli()
+			}
+			m.refreshArtifactsLocked(cur)
+			done := !isActiveState(cur.Status)
+			_ = m.saveLocked()
+			m.mu.Unlock()
+
+			m.notifyChange()
+			if done {
+				return
+			}
+		} else if ctx.Err() != nil {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			// Continue polling briefly if canceled in NodeODX until status 50 is confirmed,
+			// unless task record was deleted.
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Manager) appendLog(taskID, line string) {
+	m.appendLogs(taskID, []string{line})
+}
+
+func (m *Manager) appendLogs(taskID string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	m.mu.Lock()
+	ring := m.logs[taskID]
+	if ring == nil {
+		ring = engine.NewRingLog(1000)
+		m.logs[taskID] = ring
+	}
+	for _, ln := range lines {
+		ring.Append(ln)
+	}
+	m.mu.Unlock()
+
+	if m.sink != nil {
+		m.sink.OnTaskLogs(taskID, lines)
+	}
+}
+
+func (m *Manager) notifyChange() {
+	m.mu.RLock()
+	snap := m.sortedSnapshotLocked()
+	m.mu.RUnlock()
+
+	active := 0
+	for _, t := range snap {
+		if isActiveState(t.Status) {
+			active++
+		}
+	}
+	if m.sink != nil {
+		m.sink.OnTasksChanged(snap)
+		m.sink.OnActiveCountChanged(active)
+	}
+}
+
+func (m *Manager) scanDataDirLocked() {
+	knownByNode := make(map[string]bool, len(m.tasks))
+	for _, rec := range m.tasks {
+		if rec.NodeUUID != "" {
+			knownByNode[rec.NodeUUID] = true
+		}
+		knownByNode[rec.ID] = true
+	}
+
+	entries, err := os.ReadDir(m.dataDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		uuid := e.Name()
+		if knownByNode[uuid] {
+			continue
+		}
+		info, _ := e.Info()
+		created := time.Now().UnixMilli()
+		if info != nil {
+			created = info.ModTime().UnixMilli()
+		}
+		rec := &TaskRecord{
+			ID:        uuid,
+			NodeUUID:  uuid,
+			Name:      "历史工程 " + shortPrefix(uuid),
+			Preset:    "unknown",
+			Status:    StateCompleted,
+			Progress:  100,
+			CreatedAt: created,
+			OutputDir: filepath.Join(m.dataDir, uuid),
+		}
+		m.refreshArtifactsLocked(rec)
+		if !rec.Has3DTiles && !rec.HasDSM && !rec.HasOrthophoto {
+			rec.Status = StateFailed
+			rec.Progress = 0
+		}
+		m.tasks[rec.ID] = rec
+	}
+}
+
+func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
+	dirName := rec.NodeUUID
+	if dirName == "" {
+		return
+	}
+	tdir := filepath.Join(m.dataDir, dirName)
+	rec.OutputDir = tdir
+	rec.Has3DTiles = isFile(filepath.Join(tdir, "3d_tiles", "model", "tileset.json"))
+	rec.HasDSM = isFile(filepath.Join(tdir, "odm_dem", "dsm.tif"))
+	rec.HasDTM = isFile(filepath.Join(tdir, "odm_dem", "dtm.tif"))
+	rec.HasOrthophoto = isFile(filepath.Join(tdir, "odm_orthophoto", "odm_orthophoto.tif"))
+}
+
+func (m *Manager) sortedSnapshotLocked() []TaskRecord {
+	out := make([]TaskRecord, 0, len(m.tasks))
+	for _, rec := range m.tasks {
+		out = append(out, *rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ai, aj := stateRank(out[i].Status), stateRank(out[j].Status)
+		if ai != aj {
+			return ai < aj
+		}
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out
+}
+
+func stateRank(s TaskState) int {
+	switch s {
+	case StateRunning:
+		return 0
+	case StateUploading:
+		return 1
+	case StateQueued:
+		return 2
+	case StateWaiting:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func isActiveState(s TaskState) bool {
+	return s == StateWaiting || s == StateUploading || s == StateQueued || s == StateRunning
+}
+
+func (m *Manager) saveLocked() error {
+	if err := os.MkdirAll(m.workDir, 0o755); err != nil {
+		return err
+	}
+	list := m.sortedSnapshotLocked()
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	metaPath := filepath.Join(m.workDir, "tasks.json")
+	tmpPath := metaPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, metaPath)
+}
+
+// PresetOptions converts an AeroMesh preset name into NodeODX options.
+func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
+	switch preset {
+	case "fast":
+		return []nodeodx.TaskOption{
+			{Name: "3d-tiles", Value: true},
+			{Name: "auto-boundary", Value: true},
+			{Name: "feature-quality", Value: "low"},
+			{Name: "pc-quality", Value: "lowest"},
+			{Name: "mesh-octree-depth", Value: 9},
+			{Name: "mesh-size", Value: 150000},
+			{Name: "max-concurrency", Value: maxConc},
+			{Name: "use-exif", Value: true},
+		}
+	default:
+		return []nodeodx.TaskOption{
+			{Name: "3d-tiles", Value: true},
+			{Name: "auto-boundary", Value: true},
+			{Name: "cog", Value: true},
+			{Name: "crop", Value: 3},
+			{Name: "dem-gapfill-steps", Value: 3},
+			{Name: "dem-resolution", Value: 5},
+			{Name: "dsm", Value: true},
+			{Name: "dtm", Value: true},
+			{Name: "feature-quality", Value: "medium"},
+			{Name: "gltf", Value: true},
+			{Name: "max-concurrency", Value: maxConc},
+			{Name: "mesh-octree-depth", Value: 10},
+			{Name: "mesh-size", Value: 300000},
+			{Name: "orthophoto-png", Value: true},
+			{Name: "orthophoto-resolution", Value: 5},
+			{Name: "pc-classify", Value: true},
+			{Name: "pc-ept", Value: true},
+			{Name: "pc-filter", Value: 5},
+			{Name: "pc-quality", Value: "low"},
+			{Name: "tiles", Value: true},
+			{Name: "use-exif", Value: true},
+		}
+	}
+}
+
+func newShortID() string {
+	buf := make([]byte, 6)
+	_, _ = rand.Read(buf)
+	return "job-" + hex.EncodeToString(buf)
+}
+
+func shortPrefix(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+func isFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+func readTailLines(path string, maxLines int) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var lines []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if len(lines) > maxLines {
+			lines = lines[1:]
+		}
+	}
+	return lines
+}

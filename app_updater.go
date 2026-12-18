@@ -1,0 +1,236 @@
+// 文件说明：App 结构体的更新与引擎管理方法扩展文件（与 app.go 同属 main 包，按职责拆文件组织）。
+// 核心职责：给前端「引擎管理抽屉」提供文件选择器、在线清单拉取、HTTP 断点下载、
+// 离线 .zip 导入、版本列表与切换删除、VC++ 运行库安装引导及客户端自更新检查等 Wails 绑定方法。
+
+package main
+
+import (
+	"aeromesh/internal/config"
+	"aeromesh/internal/engine"
+	"aeromesh/internal/updater"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// BrowseArchiveFile opens an OS file dialog filtered for local engine archives (.zip).
+func (a *App) BrowseArchiveFile(title, defaultDir string) (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("app context not ready")
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            title,
+		DefaultDirectory: defaultDir,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "引擎压缩包 (*.zip)", Pattern: "*.zip"},
+		},
+	})
+}
+
+// GetEngineVersions lists all installed portable engine versions inside EnginesDir.
+func (a *App) GetEngineVersions() []engine.InstalledVersion {
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	a.mu.Unlock()
+	return updater.ListVersions(enginesDir)
+}
+
+// FetchEngineManifest retrieves and validates a remote engine-manifest.json.
+func (a *App) FetchEngineManifest(manifestURL string) (updater.EngineManifest, error) {
+	return updater.FetchEngineManifest(context.Background(), manifestURL)
+}
+
+// StartEngineOnlineInstall downloads an engine archive with Range resume, checks SHA-256, unpacks, probes, and activates it.
+func (a *App) StartEngineOnlineInstall(manifestURL string) error {
+	manifest, err := updater.FetchEngineManifest(context.Background(), manifestURL)
+	if err != nil {
+		return fmt.Errorf("读取引擎清单失败: %w", err)
+	}
+	if len(manifest.URLs) == 0 {
+		return errors.New("引擎清单未提供任何下载地址")
+	}
+
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	if a.installCancel != nil {
+		a.mu.Unlock()
+		return errors.New("已有引擎下载或安装任务正在进行中")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.installCancel = cancel
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			a.mu.Lock()
+			a.installCancel = nil
+			a.mu.Unlock()
+		}()
+
+		reqSpace := manifest.Size + int64(float64(maxInt64(manifest.UnpackedSize, 1200*1024*1024))*1.8)
+		if serr := updater.CheckDiskSpace(enginesDir, reqSpace); serr != nil {
+			a.emitEvent("updater:error", serr.Error())
+			return
+		}
+
+		dlPath := filepath.Join(enginesDir, ".downloads", fmt.Sprintf("engine-%s.zip", manifest.Version))
+		derr := updater.DownloadWithResume(ctx, manifest.Version, manifest.URLs, dlPath, manifest.Size, func(p updater.DownloadProgress) {
+			a.emitEvent("updater:progress", p)
+		})
+		if derr != nil {
+			if errors.Is(derr, context.Canceled) {
+				a.emitEvent("updater:progress", updater.DownloadProgress{Phase: "canceled", Version: manifest.Version, Message: "已暂停下载，下次可断点续传"})
+				return
+			}
+			a.emitEvent("updater:error", derr.Error())
+			return
+		}
+
+		res, ierr := updater.InstallFromZip(ctx, dlPath, updater.InstallOptions{
+			EnginesDir:   enginesDir,
+			Version:      manifest.Version,
+			EngineType:   manifest.EngineType,
+			SHA256:       manifest.SHA256,
+			Notes:        manifest.Notes,
+			UnpackedSize: manifest.UnpackedSize,
+			OnProgress: func(p updater.DownloadProgress) {
+				a.emitEvent("updater:progress", p)
+			},
+		})
+		if ierr != nil {
+			// 若 cached zip 校验失败，清理损坏的缓存文件避免下次继续命中
+			if strings.Contains(ierr.Error(), "SHA-256") {
+				_ = os.Remove(dlPath)
+			}
+			a.emitEvent("updater:error", ierr.Error())
+			return
+		}
+		_ = os.Remove(dlPath)
+		a.emitEvent("updater:done", res)
+	}()
+
+	return nil
+}
+
+// CancelEngineInstall aborts the active online download while keeping .part for future resume.
+func (a *App) CancelEngineInstall() {
+	a.mu.Lock()
+	cancel := a.installCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ImportLocalEngineZip installs an offline .zip engine bundle, verifying adjacent manifest SHA-256 when available.
+func (a *App) ImportLocalEngineZip(zipPath string) (updater.InstallResult, error) {
+	cleanZip := filepath.Clean(strings.TrimSpace(zipPath))
+	if cleanZip == "" || !filepath.IsAbs(cleanZip) {
+		return updater.InstallResult{}, errors.New("请选择有效的本地引擎 .zip 文件")
+	}
+	info, err := os.Stat(cleanZip)
+	if err != nil || info.IsDir() {
+		return updater.InstallResult{}, errors.New("所选本地引擎压缩包不存在")
+	}
+
+	version := strings.TrimSuffix(filepath.Base(cleanZip), filepath.Ext(cleanZip))
+	var expectedSHA, notes, engType string
+	var unpackedSize int64
+
+	// Look for companion manifest next to the offline zip.
+	for _, cand := range []string{
+		cleanZip + ".manifest.json",
+		strings.TrimSuffix(cleanZip, filepath.Ext(cleanZip)) + ".manifest.json",
+		filepath.Join(filepath.Dir(cleanZip), "engine-manifest.json"),
+	} {
+		if m, merr := updater.ReadEngineManifestFile(cand); merr == nil {
+			if m.Version != "" {
+				version = m.Version
+			}
+			expectedSHA = m.SHA256
+			notes = m.Notes
+			engType = m.EngineType
+			unpackedSize = m.UnpackedSize
+			break
+		}
+	}
+
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	a.mu.Unlock()
+
+	res, err := updater.InstallFromZip(context.Background(), cleanZip, updater.InstallOptions{
+		EnginesDir:   enginesDir,
+		Version:      version,
+		EngineType:   engType,
+		SHA256:       expectedSHA,
+		Notes:        notes,
+		UnpackedSize: unpackedSize,
+		OnProgress: func(p updater.DownloadProgress) {
+			a.emitEvent("updater:progress", p)
+		},
+	})
+	if err != nil {
+		a.emitEvent("updater:error", err.Error())
+		return res, err
+	}
+	a.emitEvent("updater:done", res)
+	return res, nil
+}
+
+// SwitchEngineVersion switches active.json to another installed version (requires engine stopped).
+func (a *App) SwitchEngineVersion(version string) (AppOverview, error) {
+	if st := a.backend.Status(); st.State == engine.StateRunning || st.State == engine.StateStarting {
+		return a.GetOverview(), errors.New("请先停止运行中的引擎再切换版本")
+	}
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	a.mu.Unlock()
+
+	if err := updater.ActivateVersion(enginesDir, version); err != nil {
+		return a.GetOverview(), err
+	}
+	_ = config.EnsureWorkspaceDirs(a.paths)
+	return a.GetOverview(), nil
+}
+
+// DeleteEngineVersion removes an inactive installed engine version to reclaim disk space.
+func (a *App) DeleteEngineVersion(version string) ([]engine.InstalledVersion, error) {
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	a.mu.Unlock()
+
+	if err := updater.DeleteVersion(enginesDir, version); err != nil {
+		return updater.ListVersions(enginesDir), err
+	}
+	return updater.ListVersions(enginesDir), nil
+}
+
+// CheckAppUpdate performs a non-blocking read-only check against app-manifest.json.
+func (a *App) CheckAppUpdate(manifestURL string) updater.AppUpdateCheck {
+	return updater.FetchAppManifest(context.Background(), "0.1.0-dev", manifestURL)
+}
+
+// InstallVCRedist runs bundled vc_redist.x64.exe passively when System32 lacks required VC++/OpenMP DLLs.
+func (a *App) InstallVCRedist(installerPath string) error {
+	clean := filepath.Clean(strings.TrimSpace(installerPath))
+	if clean == "" {
+		return errors.New("未找到 vc_redist 安装程序")
+	}
+	cmd := exec.Command(clean, "/install", "/passive", "/norestart")
+	return cmd.Run()
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}

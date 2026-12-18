@@ -1,0 +1,406 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import {
+  BrowseDirectory,
+  CancelEngineInstall,
+  CancelTask,
+  CheckAppUpdate,
+  ClearTaskLogs,
+  DeleteEngineVersion,
+  EnqueueTask,
+  FetchEngineManifest,
+  GetEngineVersions,
+  GetOverview,
+  GetTaskLogs,
+  ImportLocalEngineZip,
+  InstallVCRedist,
+  OpenFolder,
+  OpenTaskPreview,
+  RemoveTask,
+  SaveSettings,
+  StartEngine,
+  StartEngineOnlineInstall,
+  StopEngine,
+  SwitchEngineVersion,
+  BrowseArchiveFile
+} from '../../wailsjs/go/main/App'
+import { EventsOn } from '../../wailsjs/runtime/runtime'
+
+export const useAppStore = defineStore('aeromesh', () => {
+  const savedTheme = localStorage.getItem('aeromesh-theme')
+  const isDark = ref(savedTheme ? savedTheme === 'dark' : true)
+
+  const overview = ref(null)
+  const tasks = ref([])
+  const selectedTaskId = ref('')
+  const logTab = ref('task')
+  const engineLogs = ref([])
+  const taskLogsMap = ref({})
+
+  const engineBusy = ref(false)
+  const taskSubmitting = ref(false)
+  const showNewTask = ref(false)
+  const newTaskError = ref('')
+  const showSettings = ref(false)
+  const settingsError = ref('')
+  const showEngineManager = ref(false)
+  const engineVersions = ref([])
+  const updaterBusy = ref(false)
+  const updaterMode = ref('')
+  const updaterProgress = ref(null)
+  const updaterError = ref('')
+  const updaterNotice = ref('')
+  const vcRedistPending = ref('')
+  const appUpdateResult = ref(null)
+
+  let listenersBound = false
+
+  const engineState = computed(() => overview.value?.engineStatus?.state || 'stopped')
+  const isEngineRunning = computed(() => engineState.value === 'running')
+  const selectedTask = computed(() => tasks.value.find((t) => t.id === selectedTaskId.value) || null)
+  const activeQueueCount = computed(
+    () => tasks.value.filter((t) => ['waiting', 'uploading', 'queued', 'running'].includes(t.status)).length
+  )
+  const selectedTaskLogs = computed(() => (selectedTaskId.value ? taskLogsMap.value[selectedTaskId.value] || [] : []))
+
+  function applyThemeAttr() {
+    document.documentElement.setAttribute('data-theme', isDark.value ? 'dark' : 'light')
+  }
+
+  function toggleTheme() {
+    isDark.value = !isDark.value
+    localStorage.setItem('aeromesh-theme', isDark.value ? 'dark' : 'light')
+    applyThemeAttr()
+  }
+
+  async function selectTask(id) {
+    selectedTaskId.value = id
+    if (!id || taskLogsMap.value[id]) return
+    try {
+      const lines = (await GetTaskLogs(id)) || []
+      taskLogsMap.value = { ...taskLogsMap.value, [id]: lines }
+    } catch {
+      // ignore missing log file
+    }
+  }
+
+  async function refreshAll() {
+    try {
+      overview.value = await GetOverview()
+      engineLogs.value = overview.value.engineLogs || []
+      tasks.value = overview.value.tasks || []
+
+      if (!selectedTaskId.value && tasks.value.length > 0) {
+        await selectTask(tasks.value[0].id)
+      } else if (selectedTaskId.value && !tasks.value.some((t) => t.id === selectedTaskId.value)) {
+        await selectTask(tasks.value[0]?.id || '')
+      }
+    } catch (err) {
+      engineLogs.value.push(`[WARN] 连接后端失败: ${err?.message || err}`)
+    }
+  }
+
+  async function toggleEngine() {
+    engineBusy.value = true
+    try {
+      if (isEngineRunning.value) {
+        await StopEngine()
+      } else {
+        await StartEngine()
+      }
+      await refreshAll()
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] ${err?.message || err}`)
+      logTab.value = 'engine'
+    } finally {
+      engineBusy.value = false
+    }
+  }
+
+  async function pickDirectory(current) {
+    return BrowseDirectory('选择目录', current || '')
+  }
+
+  async function saveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep) {
+    settingsError.value = ''
+    try {
+      overview.value = await SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep)
+      tasks.value = overview.value.tasks || []
+      showSettings.value = false
+      return true
+    } catch (err) {
+      settingsError.value = err?.message || String(err)
+      return false
+    }
+  }
+
+  async function enqueueTask(name, photoDir, preset) {
+    newTaskError.value = ''
+    if (!photoDir.trim()) {
+      newTaskError.value = '请先选择航拍照片目录'
+      return false
+    }
+    taskSubmitting.value = true
+    try {
+      const rec = await EnqueueTask(name, photoDir, preset)
+      await selectTask(rec.id)
+      logTab.value = 'task'
+      return true
+    } catch (err) {
+      newTaskError.value = err?.message || String(err)
+      return false
+    } finally {
+      taskSubmitting.value = false
+    }
+  }
+
+  async function cancelTask(id) {
+    try {
+      await CancelTask(id)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 取消任务失败: ${err?.message || err}`)
+    }
+  }
+
+  async function removeTask(id) {
+    try {
+      await RemoveTask(id)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 移除任务失败: ${err?.message || err}`)
+    }
+  }
+
+  async function openFolder(dir) {
+    if (!dir) return
+    try {
+      await OpenFolder(dir)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 打开目录失败: ${err?.message || err}`)
+    }
+  }
+
+  async function openPreview(id) {
+    if (!id) return
+    try {
+      await OpenTaskPreview(id)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 打开预览失败: ${err?.message || err}`)
+    }
+  }
+
+  async function clearCurrentLogs() {
+    if (logTab.value === 'engine') {
+      engineLogs.value = []
+      return
+    }
+    if (selectedTaskId.value) {
+      await ClearTaskLogs(selectedTaskId.value)
+      taskLogsMap.value = { ...taskLogsMap.value, [selectedTaskId.value]: [] }
+    }
+  }
+
+  async function refreshEngineVersions() {
+    try {
+      engineVersions.value = (await GetEngineVersions()) || []
+    } catch {
+      engineVersions.value = []
+    }
+  }
+
+  async function pickArchiveFile() {
+    return BrowseArchiveFile('选择本地引擎压缩包 (.zip)', '')
+  }
+
+  async function fetchManifest(url) {
+    updaterError.value = ''
+    return FetchEngineManifest(url)
+  }
+
+  async function startOnlineEngineInstall(manifestURL) {
+    updaterError.value = ''
+    updaterNotice.value = ''
+    vcRedistPending.value = ''
+    updaterMode.value = 'online'
+    updaterBusy.value = true
+    try {
+      await StartEngineOnlineInstall(manifestURL)
+    } catch (err) {
+      updaterBusy.value = false
+      updaterMode.value = ''
+      updaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function cancelOnlineEngineInstall() {
+    await CancelEngineInstall()
+  }
+
+  async function importLocalEngine(zipPath) {
+    updaterError.value = ''
+    updaterNotice.value = ''
+    vcRedistPending.value = ''
+    updaterMode.value = 'offline'
+    updaterBusy.value = true
+    try {
+      const res = await ImportLocalEngineZip(zipPath)
+      updaterNotice.value = `已导入并激活引擎版本 ${res.version}`
+      if (res.vcRedistNeeded && res.vcRedistPath) {
+        vcRedistPending.value = res.vcRedistPath
+      }
+      await refreshAll()
+      await refreshEngineVersions()
+      return res
+    } catch (err) {
+      updaterError.value = err?.message || String(err)
+      return null
+    } finally {
+      updaterBusy.value = false
+      updaterMode.value = ''
+    }
+  }
+
+  async function switchEngineVersion(version) {
+    updaterError.value = ''
+    try {
+      overview.value = await SwitchEngineVersion(version)
+      await refreshEngineVersions()
+      updaterNotice.value = `已切换当前引擎为 ${version}`
+    } catch (err) {
+      updaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function deleteEngineVersion(version) {
+    updaterError.value = ''
+    try {
+      engineVersions.value = (await DeleteEngineVersion(version)) || []
+    } catch (err) {
+      updaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function runVCRedistInstall() {
+    if (!vcRedistPending.value) return
+    try {
+      await InstallVCRedist(vcRedistPending.value)
+      vcRedistPending.value = ''
+      updaterNotice.value = 'VC++ 运行库补装完成'
+    } catch (err) {
+      updaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function checkAppUpdate(manifestURL) {
+    appUpdateResult.value = await CheckAppUpdate(manifestURL)
+    return appUpdateResult.value
+  }
+
+  async function init() {
+    applyThemeAttr()
+    await refreshAll()
+
+    if (listenersBound) return
+    listenersBound = true
+    try {
+      EventsOn('engine:log', (line) => {
+        engineLogs.value.push(line)
+        if (engineLogs.value.length > 600) engineLogs.value.shift()
+      })
+      EventsOn('engine:status', (st) => {
+        if (overview.value) overview.value.engineStatus = st
+      })
+      EventsOn('tasks:updated', (list) => {
+        tasks.value = list || []
+        if (!selectedTaskId.value && tasks.value.length > 0) {
+          selectTask(tasks.value[0].id)
+        } else if (selectedTaskId.value && !tasks.value.some((t) => t.id === selectedTaskId.value)) {
+          selectTask(tasks.value[0]?.id || '')
+        }
+      })
+      EventsOn('task:logs', (ev) => {
+        if (!ev?.taskId || !Array.isArray(ev?.lines)) return
+        const existing = taskLogsMap.value[ev.taskId] || []
+        const merged = existing.concat(ev.lines).slice(-1000)
+        taskLogsMap.value = { ...taskLogsMap.value, [ev.taskId]: merged }
+      })
+      EventsOn('updater:progress', (p) => {
+        updaterProgress.value = p
+        if (p?.phase === 'canceled') {
+          updaterBusy.value = false
+          updaterMode.value = ''
+          updaterNotice.value = p.message || '下载已暂停'
+        }
+      })
+      EventsOn('updater:done', async (res) => {
+        updaterBusy.value = false
+        updaterMode.value = ''
+        updaterProgress.value = { phase: 'done', version: res?.version, percent: 100, message: '引擎已就绪' }
+        updaterNotice.value = `引擎 ${res?.version || ''} 安装并激活成功`
+        if (res?.vcRedistNeeded && res?.vcRedistPath) {
+          vcRedistPending.value = res.vcRedistPath
+        }
+        await refreshAll()
+        await refreshEngineVersions()
+      })
+      EventsOn('updater:error', (msg) => {
+        updaterBusy.value = false
+        updaterMode.value = ''
+        updaterError.value = String(msg || '引擎安装失败')
+      })
+    } catch {
+      // Browser-only mode fallback
+    }
+  }
+
+  return {
+    isDark,
+    overview,
+    tasks,
+    selectedTaskId,
+    selectedTask,
+    activeQueueCount,
+    logTab,
+    engineLogs,
+    selectedTaskLogs,
+    engineState,
+    isEngineRunning,
+    engineBusy,
+    taskSubmitting,
+    showNewTask,
+    newTaskError,
+    showSettings,
+    settingsError,
+    showEngineManager,
+    engineVersions,
+    updaterBusy,
+    updaterMode,
+    updaterProgress,
+    updaterError,
+    updaterNotice,
+    vcRedistPending,
+    appUpdateResult,
+    toggleTheme,
+    selectTask,
+    refreshAll,
+    toggleEngine,
+    pickDirectory,
+    saveSettings,
+    enqueueTask,
+    cancelTask,
+    removeTask,
+    openFolder,
+    openPreview,
+    clearCurrentLogs,
+    refreshEngineVersions,
+    pickArchiveFile,
+    fetchManifest,
+    startOnlineEngineInstall,
+    cancelOnlineEngineInstall,
+    importLocalEngine,
+    switchEngineVersion,
+    deleteEngineVersion,
+    runVCRedistInstall,
+    checkAppUpdate,
+    init
+  }
+})

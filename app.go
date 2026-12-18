@@ -1,0 +1,390 @@
+// 文件说明：Wails 后端核心控制器，负责暴露给前端 Vue/JS 调用的所有主流程方法。
+// 核心职责：管理应用启动初始化、目录配置与算力规划查询、便携引擎启停（含崩溃自动回滚）、
+// 建模任务入队/取消/删除、打开本地文件夹以及启动内网 3D 浏览器预览服务。
+
+package main
+
+import (
+	"aeromesh/internal/config"
+	"aeromesh/internal/engine"
+	"aeromesh/internal/nodeodx"
+	"aeromesh/internal/tasks"
+	"aeromesh/internal/viewer"
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// AppOverview provides runtime paths, persisted config, hardware resource plan, engine status, and task queue.
+type AppOverview struct {
+	AppName        string              `json:"appName"`
+	Version        string              `json:"version"`
+	Config         config.AppConfig    `json:"config"`
+	Paths          config.Paths        `json:"paths"`
+	Plan           config.ResourcePlan `json:"plan"`
+	EngineStatus   engine.Status       `json:"engineStatus"`
+	DiscoveredRoot string              `json:"discoveredRoot"`
+	EngineLogs     []string            `json:"engineLogs"`
+	Tasks          []tasks.TaskRecord  `json:"tasks"`
+}
+
+// App is the thin Wails frontend bridge delegating to internal packages.
+type App struct {
+	ctx           context.Context
+	mu            sync.Mutex
+	store         *config.Store
+	cfg           config.AppConfig
+	paths         config.Paths
+	hw            config.HardwareProfile
+	backend       engine.Backend
+	viewer        *viewer.Server
+	tasks         *tasks.Manager
+	installCancel context.CancelFunc
+}
+
+// NewApp creates a new App instance with config store, hardware detection, engine backend, viewer, and task manager.
+func NewApp(embeddedAssets embed.FS) *App {
+	store := config.NewStore()
+	cfg, paths, err := store.LoadOrInit()
+	if err != nil {
+		cfg = config.DefaultConfig()
+		paths = config.ResolveDefaultPaths()
+	}
+	cesiumDir := filepath.Join(paths.AppDir, "cesium")
+	embeddedDist, _ := fs.Sub(embeddedAssets, "frontend/dist")
+	a := &App{
+		store:   store,
+		cfg:     cfg,
+		paths:   paths,
+		hw:      config.DetectHardware(),
+		backend: engine.NewPortableBackend(),
+		viewer:  viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
+	}
+	a.tasks = tasks.NewManager(paths.WorkDir, a)
+	return a
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	_ = config.EnsureWorkspaceDirs(a.paths)
+	_ = a.viewer.Start()
+}
+
+func (a *App) shutdown(_ context.Context) {
+	engine.SetPreventSleep(false)
+	_ = a.backend.Stop()
+	_ = a.viewer.Stop()
+}
+
+func (a *App) emitEvent(name string, data ...any) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, name, data...)
+	}
+}
+
+// OnTasksChanged implements tasks.EventSink.
+func (a *App) OnTasksChanged(list []tasks.TaskRecord) {
+	a.emitEvent("tasks:updated", list)
+}
+
+// OnTaskLogs implements tasks.EventSink.
+func (a *App) OnTaskLogs(taskID string, lines []string) {
+	a.emitEvent("task:logs", map[string]any{
+		"taskId": taskID,
+		"lines":  lines,
+	})
+}
+
+// OnActiveCountChanged toggles Windows sleep prevention while tasks are queued or running.
+func (a *App) OnActiveCountChanged(activeCount int) {
+	a.mu.Lock()
+	prevent := a.cfg.PreventSleep
+	a.mu.Unlock()
+	engine.SetPreventSleep(activeCount > 0 && prevent)
+}
+
+// GetOverview returns application metadata, paths, resolved hardware plan, engine status, and task list.
+func (a *App) GetOverview() AppOverview {
+	a.mu.Lock()
+	cfg := a.cfg
+	paths := a.paths
+	hw := a.hw
+	a.mu.Unlock()
+
+	return AppOverview{
+		AppName:        "AeroMesh",
+		Version:        "0.1.0-dev",
+		Config:         cfg,
+		Paths:          paths,
+		Plan:           config.ResolveResourcePlan(cfg, hw),
+		EngineStatus:   a.backend.Status(),
+		DiscoveredRoot: engine.DiscoverEngineRoot(cfg.EnginesDir, cfg.ActiveEngine),
+		EngineLogs:     a.backend.Logs(),
+		Tasks:          a.tasks.List(),
+	}
+}
+
+// BrowseDirectory opens the native OS directory picker dialog.
+func (a *App) BrowseDirectory(title, currentDir string) (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("app context not ready")
+	}
+	opts := runtime.OpenDialogOptions{
+		Title:            title,
+		DefaultDirectory: currentDir,
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, opts)
+}
+
+// SaveSettings persists storage directories, concurrency/thread limits (0 = auto), and sleep guard settings.
+func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurrency int, preventSleep bool) (AppOverview, error) {
+	nextEngines, nextWork, err := config.ValidateSeparatedDirs(enginesDir, workDir)
+	if err != nil {
+		return a.GetOverview(), err
+	}
+
+	a.mu.Lock()
+	oldEngines := a.cfg.EnginesDir
+	oldWork := a.cfg.WorkDir
+	hw := a.hw
+	a.mu.Unlock()
+
+	pathsChanged := nextEngines != oldEngines || nextWork != oldWork
+	if pathsChanged {
+		if st := a.backend.Status(); st.State == engine.StateRunning || st.State == engine.StateStarting {
+			return a.GetOverview(), errors.New("请先停止运行中的引擎再修改存储目录")
+		}
+	}
+
+	maxQ, maxT := config.HardwareCaps(hw)
+	if parallelQueue < 0 {
+		parallelQueue = 0
+	} else if parallelQueue > maxQ {
+		parallelQueue = maxQ
+	}
+	if maxConcurrency < 0 {
+		maxConcurrency = 0
+	} else if maxConcurrency > maxT {
+		maxConcurrency = maxT
+	}
+
+	a.mu.Lock()
+	nextCfg := a.cfg
+	nextCfg.EnginesDir = nextEngines
+	nextCfg.WorkDir = nextWork
+	nextCfg.ParallelQueue = parallelQueue
+	nextCfg.MaxConcurrency = maxConcurrency
+	nextCfg.PreventSleep = preventSleep
+
+	if err := a.store.Save(nextCfg); err != nil {
+		a.mu.Unlock()
+		return a.GetOverview(), err
+	}
+	_, nextPaths, err := a.store.LoadOrInit()
+	if err != nil {
+		a.mu.Unlock()
+		return a.GetOverview(), err
+	}
+	if err := config.EnsureWorkspaceDirs(nextPaths); err != nil {
+		a.mu.Unlock()
+		return a.GetOverview(), err
+	}
+	a.cfg = nextCfg
+	a.paths = nextPaths
+	a.mu.Unlock()
+
+	if pathsChanged {
+		a.viewer.UpdateDataDir(nextPaths.DataDir)
+		_ = a.tasks.Reload(nextPaths.WorkDir)
+	}
+	return a.GetOverview(), nil
+}
+
+// StartEngine validates the discovered portable engine, relocates venv paths, and starts NodeODX.
+// If the active version from active.json fails to start and a valid previous version exists, it rolls back automatically.
+func (a *App) StartEngine() (engine.Status, error) {
+	a.mu.Lock()
+	cfg := a.cfg
+	paths := a.paths
+	hw := a.hw
+	a.mu.Unlock()
+
+	root := engine.DiscoverEngineRoot(cfg.EnginesDir, cfg.ActiveEngine)
+	if root == "" {
+		return a.backend.Status(), fmt.Errorf("未在 %s 下找到有效便携引擎（需包含 odx/ 与 nodeodx/）", cfg.EnginesDir)
+	}
+	if err := config.EnsureWorkspaceDirs(paths); err != nil {
+		return a.backend.Status(), err
+	}
+
+	plan := config.ResolveResourcePlan(cfg, hw)
+	startCfg := engine.StartConfig{
+		EngineRoot:     root,
+		DataDir:        paths.DataDir,
+		TmpDir:         paths.TmpDir,
+		WorkDir:        paths.WorkDir,
+		MaxConcurrency: plan.EffectiveMaxConcurrency,
+		Ktx2Threads:    plan.EffectiveKtx2Threads,
+		ParallelQueue:  plan.EffectiveParallelQueue,
+	}
+
+	err := a.backend.Start(context.Background(), startCfg, func(line string) {
+		a.emitEvent("engine:log", line)
+	})
+	if err != nil {
+		if ptr, perr := engine.LoadActivePointer(cfg.EnginesDir); perr == nil && ptr.Previous != "" && ptr.Previous != ptr.Current {
+			prevRoot := filepath.Join(cfg.EnginesDir, ptr.Previous)
+			if _, _, verr := engine.ValidatePortableEngineRoot(prevRoot); verr == nil {
+				a.emitEvent("engine:log", fmt.Sprintf("[AeroMesh] 当前引擎 (%s) 启动失败，自动回滚到上一版本 (%s)...", ptr.Current, ptr.Previous))
+				ptr.Current = ptr.Previous
+				ptr.Previous = ""
+				_ = engine.SaveActivePointer(cfg.EnginesDir, ptr)
+				startCfg.EngineRoot = prevRoot
+				err = a.backend.Start(context.Background(), startCfg, func(line string) {
+					a.emitEvent("engine:log", line)
+				})
+			}
+		}
+	}
+	st := a.backend.Status()
+	a.emitEvent("engine:status", st)
+	return st, err
+}
+
+// StopEngine terminates the supervised NodeODX process tree.
+func (a *App) StopEngine() (engine.Status, error) {
+	engine.SetPreventSleep(false)
+	err := a.backend.Stop()
+	st := a.backend.Status()
+	a.emitEvent("engine:status", st)
+	return st, err
+}
+
+// ListTasks returns the current sorted task queue.
+func (a *App) ListTasks() []tasks.TaskRecord {
+	return a.tasks.List()
+}
+
+// GetTaskLogs returns buffered or persisted console output for a specific task.
+func (a *App) GetTaskLogs(taskID string) []string {
+	return a.tasks.Logs(taskID)
+}
+
+// ClearTaskLogs clears in-memory logs for a specific task.
+func (a *App) ClearTaskLogs(taskID string) {
+	a.tasks.ClearLogs(taskID)
+}
+
+// EnqueueTask scans photoDir and appends a new task into the queue using auto/configured thread limits.
+func (a *App) EnqueueTask(taskName, photoDir, preset string) (tasks.TaskRecord, error) {
+	baseURL, token, ok := a.backend.Endpoint()
+	if !ok {
+		return tasks.TaskRecord{}, errors.New("引擎未启动，请先启动 NodeODX 引擎")
+	}
+
+	cleanPhoto := strings.TrimSpace(photoDir)
+	if cleanPhoto == "" || !filepath.IsAbs(filepath.Clean(cleanPhoto)) {
+		return tasks.TaskRecord{}, errors.New("请选择有效的航拍照片绝对目录路径")
+	}
+	cleanName := strings.TrimSpace(taskName)
+	runes := []rune(cleanName)
+	if len(runes) > 80 {
+		cleanName = string(runes[:80])
+	}
+
+	images, err := collectImages(cleanPhoto)
+	if err != nil {
+		return tasks.TaskRecord{}, fmt.Errorf("无法读取照片目录: %w", err)
+	}
+	if len(images) == 0 {
+		return tasks.TaskRecord{}, errors.New("所选目录未找到支持的图片文件（.jpg/.jpeg/.png/.tif）")
+	}
+
+	a.mu.Lock()
+	cfg := a.cfg
+	hw := a.hw
+	a.mu.Unlock()
+
+	plan := config.ResolveResourcePlan(cfg, hw)
+	client := nodeodx.NewClient(baseURL, token)
+	return a.tasks.Enqueue(client, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency)
+}
+
+// CancelTask stops a queued or running task.
+func (a *App) CancelTask(taskID string) error {
+	var client *nodeodx.Client
+	if baseURL, token, ok := a.backend.Endpoint(); ok {
+		client = nodeodx.NewClient(baseURL, token)
+	}
+	return a.tasks.Cancel(taskID, client)
+}
+
+// RemoveTask deletes a finished/canceled/failed task from the queue list.
+func (a *App) RemoveTask(taskID string) error {
+	var client *nodeodx.Client
+	if baseURL, token, ok := a.backend.Endpoint(); ok {
+		client = nodeodx.NewClient(baseURL, token)
+	}
+	return a.tasks.Remove(taskID, client)
+}
+
+// OpenFolder opens an existing local folder in the OS file manager.
+func (a *App) OpenFolder(dir string) error {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return errors.New("目录路径为空")
+	}
+	info, err := os.Stat(clean)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("目录不存在: %s", clean)
+	}
+	return openOSFolder(clean)
+}
+
+// OpenTaskPreview launches the external browser pointing to the local tokenized 127.0.0.1 viewer URL.
+func (a *App) OpenTaskPreview(taskID string) (string, error) {
+	rec, ok := a.tasks.Get(taskID)
+	dirUUID := taskID
+	if ok && rec.NodeUUID != "" {
+		dirUUID = rec.NodeUUID
+	}
+	if err := viewer.ValidateDataSubdir(a.paths.DataDir, dirUUID); err != nil {
+		return "", err
+	}
+	_, previewURL, ok := a.viewer.TaskTilesURL(dirUUID)
+	if !ok {
+		return "", errors.New("本地预览服务尚未就绪")
+	}
+	if a.ctx != nil {
+		runtime.BrowserOpenURL(a.ctx, previewURL)
+	}
+	return previewURL, nil
+}
+
+func collectImages(dir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Clean(dir))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".tif" || ext == ".tiff" {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
