@@ -1,0 +1,104 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "AeroMesh: 开发启动",
+      "type": "shell",
+      "command": "wails3 dev",
+      "isBackground": true,
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 打包 exe",
+      "type": "shell",
+      "command": "wails3 build",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 开发模式打包",
+      "type": "shell",
+      "command": "wails3 task build DEV=true",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 运行已有 exe",
+      "type": "shell",
+      "command": "wails3 task run",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 打包并运行",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "AeroMesh: 打包 exe",
+        "AeroMesh: 运行已有 exe"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 后端测试",
+      "type": "shell",
+      "command": "go test -count=1 ./...",
+      "group": "test",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AeroMesh: 制作安装包 (需 NSIS)",
+      "type": "shell",
+      "command": "wails3 package",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}
