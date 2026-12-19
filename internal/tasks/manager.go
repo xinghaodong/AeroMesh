@@ -52,11 +52,15 @@ type TaskRecord struct {
 	CreatedAt     int64     `json:"createdAt"`
 	FinishedAt    int64     `json:"finishedAt,omitempty"`
 	Error         string    `json:"error,omitempty"`
-	OutputDir     string    `json:"outputDir,omitempty"`
-	Has3DTiles    bool      `json:"has3DTiles"`
-	HasDSM        bool      `json:"hasDsm"`
-	HasDTM        bool      `json:"hasDtm"`
-	HasOrthophoto bool      `json:"hasOrthophoto"`
+	OutputDir      string    `json:"outputDir,omitempty"`
+	Has3DTiles     bool      `json:"has3DTiles"`
+	HasDSM         bool      `json:"hasDsm"`
+	HasDTM         bool      `json:"hasDtm"`
+	HasOrthophoto  bool      `json:"hasOrthophoto"`
+	HasTerrainDTM  bool      `json:"hasTerrainDtm"`
+	HasTerrainDSM  bool      `json:"hasTerrainDsm"`
+	TerrainSlicing bool      `json:"terrainSlicing,omitempty"`
+	TerrainError   string    `json:"terrainError,omitempty"`
 }
 
 // EventSink notifies the desktop frontend when task list or logs update.
@@ -124,6 +128,7 @@ func (m *Manager) Reload(workDir string) error {
 					}
 					rec.FinishedAt = time.Now().UnixMilli()
 				}
+				rec.TerrainSlicing = false
 				m.refreshArtifactsLocked(&rec)
 				copyRec := rec
 				m.tasks[rec.ID] = &copyRec
@@ -467,6 +472,27 @@ func (m *Manager) pollTaskLoop(ctx context.Context, cancel context.CancelFunc, t
 	}
 }
 
+// AppendTaskLog appends an external subsystem log line (such as terrain tiling) to a task's log buffer.
+func (m *Manager) AppendTaskLog(taskID, line string) {
+	m.appendLog(taskID, line)
+}
+
+// SetTerrainState updates terrain slicing status, refreshes discovered terrain artifacts, and persists state.
+func (m *Manager) SetTerrainState(taskID string, slicing bool, errMsg string) {
+	m.mu.Lock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	rec.TerrainSlicing = slicing
+	rec.TerrainError = strings.TrimSpace(errMsg)
+	m.refreshArtifactsLocked(rec)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	m.notifyChange()
+}
+
 func (m *Manager) appendLog(taskID, line string) {
 	m.appendLogs(taskID, []string{line})
 }
@@ -564,6 +590,8 @@ func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
 	rec.HasDSM = isFile(filepath.Join(tdir, "odm_dem", "dsm.tif"))
 	rec.HasDTM = isFile(filepath.Join(tdir, "odm_dem", "dtm.tif"))
 	rec.HasOrthophoto = isFile(filepath.Join(tdir, "odm_orthophoto", "odm_orthophoto.tif"))
+	rec.HasTerrainDTM = isFile(filepath.Join(tdir, "terrain_tiles", "dtm", "layer.json"))
+	rec.HasTerrainDSM = isFile(filepath.Join(tdir, "terrain_tiles", "dsm", "layer.json"))
 }
 
 func (m *Manager) sortedSnapshotLocked() []TaskRecord {

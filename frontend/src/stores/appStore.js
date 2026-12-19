@@ -9,6 +9,7 @@ import {
   DeleteEngineVersion,
   EnqueueTask,
   FetchEngineManifest,
+  GenerateTaskTerrain,
   GetEngineVersions,
   GetOverview,
   GetTaskLogs,
@@ -188,6 +189,19 @@ export const useAppStore = defineStore('aeromesh', () => {
       await OpenTaskPreview(id)
     } catch (err) {
       engineLogs.value.push(`[ERROR] 打开预览失败: ${err?.message || err}`)
+    }
+  }
+
+  async function generateTerrain(id, force = false) {
+    if (!id) return ''
+    logTab.value = 'task'
+    try {
+      await GenerateTaskTerrain(id, force)
+      return ''
+    } catch (err) {
+      const msg = err?.message || String(err)
+      engineLogs.value.push(`[ERROR] 地形切片失败: ${msg}`)
+      return msg
     }
   }
 
@@ -405,6 +419,7 @@ export const useAppStore = defineStore('aeromesh', () => {
     removeTask,
     openFolder,
     openPreview,
+    generateTerrain,
     clearCurrentLogs,
     refreshEngineVersions,
     pickArchiveFile,

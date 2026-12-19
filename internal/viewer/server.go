@@ -20,6 +20,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -285,14 +287,28 @@ func (s *Server) serveTaskMeta(w http.ResponseWriter, r *http.Request, token, da
 	}
 
 	escUUID := url.PathEscape(uuid)
+	hasTerrainDTM := fileExists(filepath.Join(dataDir, uuid, "terrain_tiles", "dtm", "layer.json"))
+	hasTerrainDSM := fileExists(filepath.Join(dataDir, uuid, "terrain_tiles", "dsm", "layer.json"))
+	orthoDir := filepath.Join(dataDir, uuid, "orthophoto_tiles")
+	orthoMinZoom, orthoMaxZoom, hasOrthoTiles := detectXYZTileZoomRange(orthoDir)
 	payload := map[string]any{
-		"uuid":          uuid,
-		"cesiumReady":   s.hasCesium(cesiumDir, embeddedDist),
-		"cesiumBaseUrl": fmt.Sprintf("/%s/cesium/", token),
-		"modelUrl":      fmt.Sprintf("/%s/tasks/%s/3d_tiles/model/tileset.json", token, escUUID),
-		"pointCloudUrl": fmt.Sprintf("/%s/tasks/%s/3d_tiles/pointcloud/tileset.json", token, escUUID),
-		"hasModel":      fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "model", "tileset.json")),
-		"hasPointCloud": fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "pointcloud", "tileset.json")),
+		"uuid":                uuid,
+		"cesiumReady":         s.hasCesium(cesiumDir, embeddedDist),
+		"cesiumBaseUrl":       fmt.Sprintf("/%s/cesium/", token),
+		"modelUrl":            fmt.Sprintf("/%s/tasks/%s/3d_tiles/model/tileset.json", token, escUUID),
+		"pointCloudUrl":       fmt.Sprintf("/%s/tasks/%s/3d_tiles/pointcloud/tileset.json", token, escUUID),
+		"hasModel":            fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "model", "tileset.json")),
+		"hasPointCloud":       fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "pointcloud", "tileset.json")),
+		"terrainDtmUrl":       fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dtm/", token, escUUID),
+		"terrainDsmUrl":       fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dsm/", token, escUUID),
+		"terrainDtmExtentUrl": fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dtm/extent.json", token, escUUID),
+		"terrainDsmExtentUrl": fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dsm/extent.json", token, escUUID),
+		"hasTerrainDtm":       hasTerrainDTM,
+		"hasTerrainDsm":       hasTerrainDSM,
+		"orthoTilesUrl":       fmt.Sprintf("/%s/tasks/%s/orthophoto_tiles/{z}/{x}/{y}.png", token, escUUID),
+		"hasOrthoTiles":       hasOrthoTiles,
+		"orthoMinZoom":        orthoMinZoom,
+		"orthoMaxZoom":        orthoMaxZoom,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -372,14 +388,50 @@ func applyContentHeaders(w http.ResponseWriter, filename string) {
 	if ctype := mime.TypeByExtension(ext); ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
+	if ext == ".terrain" && isGzipFile(filename) {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
 	if ext == ".json" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 }
 
+func isGzipFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [2]byte
+	n, err := f.Read(head[:])
+	return err == nil && n == 2 && head[0] == 0x1f && head[1] == 0x8b
+}
+
 func fileExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
+}
+
+func detectXYZTileZoomRange(dir string) (int, int, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0, false
+	}
+	var zooms []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		z, convErr := strconv.Atoi(e.Name())
+		if convErr == nil && z >= 0 && z <= 30 {
+			zooms = append(zooms, z)
+		}
+	}
+	if len(zooms) == 0 {
+		return 0, 0, false
+	}
+	sort.Ints(zooms)
+	return zooms[0], zooms[len(zooms)-1], true
 }
 
 // ValidateDataSubdir checks whether path is safe and exists inside rootDir.

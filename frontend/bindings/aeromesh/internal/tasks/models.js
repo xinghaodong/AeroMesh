@@ -141,6 +141,34 @@ export class TaskRecord {
              */
             this["hasOrthophoto"] = false;
         }
+        if (!("hasTerrainDtm" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasTerrainDtm"] = false;
+        }
+        if (!("hasTerrainDsm" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasTerrainDsm"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["terrainSlicing"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["terrainError"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }

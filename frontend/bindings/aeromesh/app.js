@@ -118,6 +118,16 @@ export function FetchEngineManifest(manifestURL) {
 }
 
 /**
+ * GenerateTaskTerrain runs zero-Docker Quantized-Mesh terrain tiling asynchronously for a task's DTM/DSM rasters.
+ * @param {string} taskID
+ * @param {boolean} force
+ * @returns {$CancellablePromise<void>}
+ */
+export function GenerateTaskTerrain(taskID, force) {
+    return $Call.ByID(2250710576, taskID, force);
+}
+
+/**
  * GetEngineVersions lists all installed portable engine versions inside EnginesDir.
  * @returns {$CancellablePromise<engine$0.InstalledVersion[]>}
  */

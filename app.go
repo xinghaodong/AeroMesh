@@ -9,6 +9,7 @@ import (
 	"aeromesh/internal/engine"
 	"aeromesh/internal/nodeodx"
 	"aeromesh/internal/tasks"
+	"aeromesh/internal/terrain"
 	"aeromesh/internal/viewer"
 	"context"
 	"embed"
@@ -49,9 +50,10 @@ type App struct {
 	paths         config.Paths
 	hw            config.HardwareProfile
 	backend       engine.Backend
-	viewer        *viewer.Server
-	tasks         *tasks.Manager
-	installCancel context.CancelFunc
+	viewer         *viewer.Server
+	tasks          *tasks.Manager
+	installCancel  context.CancelFunc
+	terrainCancels map[string]context.CancelFunc
 }
 
 type appTaskSink struct {
@@ -112,12 +114,13 @@ func NewApp(embeddedAssets embed.FS) *App {
 	cesiumDir := filepath.Join(paths.AppDir, "cesium")
 	embeddedDist, _ := fs.Sub(embeddedAssets, "frontend/dist")
 	a := &App{
-		store:   store,
-		cfg:     cfg,
-		paths:   paths,
-		hw:      config.DetectHardware(),
-		backend: engine.NewPortableBackend(),
-		viewer:  viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
+		store:          store,
+		cfg:            cfg,
+		paths:          paths,
+		hw:             config.DetectHardware(),
+		backend:        engine.NewPortableBackend(),
+		viewer:         viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
+		terrainCancels: make(map[string]context.CancelFunc),
 	}
 	sink := &appTaskSink{
 		app:        a,
@@ -224,6 +227,17 @@ func (a *App) ServiceStartup(_ context.Context, _ application.ServiceOptions) er
 //
 //wails:ignore
 func (a *App) ServiceShutdown() error {
+	a.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.terrainCancels))
+	for id, fn := range a.terrainCancels {
+		cancels = append(cancels, fn)
+		delete(a.terrainCancels, id)
+	}
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+
 	engine.SetPreventSleep(false)
 	_ = a.backend.Stop()
 	_ = a.viewer.Stop()
@@ -502,6 +516,72 @@ func (a *App) OpenTaskPreview(taskID string) (string, error) {
 		}
 	}
 	return previewURL, nil
+}
+
+// GenerateTaskTerrain runs zero-Docker Quantized-Mesh terrain tiling asynchronously for a task's DTM/DSM rasters.
+func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
+	rec, ok := a.tasks.Get(taskID)
+	if !ok {
+		return errors.New("任务不存在")
+	}
+	if !rec.HasDTM && !rec.HasDSM {
+		return errors.New("该任务未产出 DTM 或 DSM 高程文件")
+	}
+	taskDir := strings.TrimSpace(rec.OutputDir)
+	if taskDir == "" {
+		return errors.New("任务输出目录为空")
+	}
+
+	a.mu.Lock()
+	if _, running := a.terrainCancels[taskID]; running {
+		a.mu.Unlock()
+		return errors.New("该任务正在生成地形切片")
+	}
+	cfg := a.cfg
+	workDir := a.paths.WorkDir
+	engineRoot := engine.DiscoverEngineRoot(cfg.EnginesDir, cfg.ActiveEngine)
+	if engineRoot == "" {
+		a.mu.Unlock()
+		return errors.New("未检测到可用的便携引擎目录")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.terrainCancels[taskID] = cancel
+	a.mu.Unlock()
+
+	a.tasks.SetTerrainState(taskID, true, "")
+	a.tasks.AppendTaskLog(taskID, "[AeroMesh] 开始生成 Quantized-Mesh 离线地形切片...")
+
+	go func() {
+		defer func() {
+			cancel()
+			a.mu.Lock()
+			delete(a.terrainCancels, taskID)
+			a.mu.Unlock()
+		}()
+
+		res, err := terrain.GenerateForTask(ctx, engineRoot, taskDir, terrain.GenerateOptions{
+			WorkDir: workDir,
+			Force:   force,
+			Log: func(line string) {
+				a.tasks.AppendTaskLog(taskID, line)
+			},
+		})
+		if err != nil {
+			a.tasks.AppendTaskLog(taskID, "[ERROR] "+err.Error())
+			a.tasks.SetTerrainState(taskID, false, err.Error())
+			return
+		}
+		var built []string
+		if res.DTM != nil {
+			built = append(built, fmt.Sprintf("DTM(%d 块)", res.DTM.TileCount))
+		}
+		if res.DSM != nil {
+			built = append(built, fmt.Sprintf("DSM(%d 块)", res.DSM.TileCount))
+		}
+		a.tasks.AppendTaskLog(taskID, "[AeroMesh] 地形切片就绪: "+strings.Join(built, " / "))
+		a.tasks.SetTerrainState(taskID, false, "")
+	}()
+	return nil
 }
 
 func collectImages(dir string) ([]string, error) {

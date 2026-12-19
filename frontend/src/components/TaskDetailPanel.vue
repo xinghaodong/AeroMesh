@@ -27,10 +27,20 @@ const artifactItems = computed(() => {
     { key: '3dtiles', label: '3D Tiles (KTX2)', ok: !!t.has3DTiles, action: () => store.openPreview(t.id), tip: '点击打开浏览器三维预览' },
     { key: 'dsm', label: 'DSM', ok: !!t.hasDsm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
     { key: 'dtm', label: 'DTM', ok: !!t.hasDtm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
-    { key: 'dom', label: '正射 DOM', ok: !!t.hasOrthophoto, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' }
+    { key: 'dom', label: '正射 DOM', ok: !!t.hasOrthophoto, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
+    { key: 'terrain-dtm', label: '地形 DTM', ok: !!t.hasTerrainDtm, action: () => store.openPreview(t.id), tip: '已切片，点击预览' },
+    { key: 'terrain-dsm', label: '地形 DSM', ok: !!t.hasTerrainDsm, action: () => store.openPreview(t.id), tip: '已切片，点击预览' }
   ]
 })
 
+const hasDem = computed(() => !!(store.selectedTask?.hasDtm || store.selectedTask?.hasDsm))
+const hasAllTerrain = computed(() => {
+  const t = store.selectedTask
+  if (!t) return false
+  if (t.hasDtm && !t.hasTerrainDtm) return false
+  if (t.hasDsm && !t.hasTerrainDsm) return false
+  return hasDem.value
+})
 
 const artifactCount = computed(() => artifactItems.value.filter(i => i.ok).length)
 
@@ -176,6 +186,7 @@ onBeforeUnmount(() => {
           style="margin-top: 8px"
         />
         <div v-if="store.selectedTask.error" class="am-err-text">{{ store.selectedTask.error }}</div>
+        <div v-if="store.selectedTask.terrainError" class="am-err-text">地形切片失败：{{ store.selectedTask.terrainError }}</div>
       </div>
 
       <div class="am-action-bar">
@@ -199,6 +210,16 @@ onBeforeUnmount(() => {
         >
           <n-icon size="13"><FolderOpenOutline /></n-icon>
           <span>打开产物目录</span>
+        </button>
+
+        <button
+          v-if="hasDem"
+          type="button"
+          class="am-pill-btn"
+          :disabled="!!store.selectedTask.terrainSlicing"
+          @click="store.generateTerrain(store.selectedTask.id, hasAllTerrain)"
+        >
+          <span>{{ store.selectedTask.terrainSlicing ? '地形切片中...' : hasAllTerrain ? '重切地形' : '生成地形切片' }}</span>
         </button>
 
         <span class="am-action-spacer"></span>
