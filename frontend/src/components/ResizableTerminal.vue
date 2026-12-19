@@ -4,6 +4,8 @@ import {
   ArrowDownOutline,
   ChevronDownOutline,
   ChevronUpOutline,
+  CloseCircleOutline,
+  SearchOutline,
   TerminalOutline,
   TrashOutline
 } from '@vicons/ionicons5'
@@ -16,18 +18,33 @@ const savedTermH = Number(localStorage.getItem('aeromesh-term-height') || '210')
 const terminalHeight = ref(Number.isFinite(savedTermH) ? Math.min(480, Math.max(120, savedTermH)) : 210)
 const logsExpanded = ref(true)
 const autoScroll = ref(true)
+const filterQuery = ref('')
+const errorsOnly = ref(false)
 const logBodyRef = ref(null)
 
 const currentLogs = computed(() =>
   store.logTab === 'engine' ? store.engineLogs : store.selectedTaskLogs
 )
+const filteredLogs = computed(() => {
+  const q = filterQuery.value.trim().toLowerCase()
+  return currentLogs.value.filter(line => {
+    if (errorsOnly.value && !isErrorLine(line)) return false
+    if (q && !line.toLowerCase().includes(q)) return false
+    return true
+  })
+})
+const hasActiveFilter = computed(() => errorsOnly.value || filterQuery.value.trim() !== '')
 const latestLogLine = computed(() => {
   const list = currentLogs.value
   return list.length > 0 ? list[list.length - 1] : '等待输出日志...'
 })
 
+function isErrorLine(line) {
+  return /\[ERROR\]|Traceback|FATAL/i.test(line)
+}
+
 function lineClass(line) {
-  if (/\[ERROR\]|Traceback|FATAL/i.test(line)) return 'err'
+  if (isErrorLine(line)) return 'err'
   if (/\[WARN\]|WARNING/i.test(line)) return 'warn'
   if (/\[AeroMesh\]|Finished |100 - done/i.test(line)) return 'ok'
   return ''
@@ -41,7 +58,7 @@ function scrollToBottom() {
   })
 }
 
-watch([currentLogs, logsExpanded, () => store.logTab], () => scrollToBottom(), { deep: true })
+watch([filteredLogs, logsExpanded, () => store.logTab], () => scrollToBottom(), { deep: true })
 
 let dragStartY = 0
 let dragStartH = 210
@@ -86,10 +103,35 @@ onBeforeUnmount(() => {
       <div class="am-log-bar-left">
         <n-icon size="13"><TerminalOutline /></n-icon>
         <span class="am-log-bar-title">控制台</span>
-        <span class="am-mono am-log-preview">{{ latestLogLine }}</span>
+        <span v-if="!logsExpanded" class="am-mono am-log-preview">{{ latestLogLine }}</span>
       </div>
 
       <div class="am-log-bar-right" @click.stop>
+        <div v-if="logsExpanded" class="am-log-filter">
+          <n-icon size="12"><SearchOutline /></n-icon>
+          <input v-model="filterQuery" type="text" placeholder="筛选日志..." />
+          <button
+            v-if="filterQuery"
+            type="button"
+            class="am-inline-copy"
+            title="清空筛选"
+            @click="filterQuery = ''"
+          >
+            <n-icon size="12"><CloseCircleOutline /></n-icon>
+          </button>
+        </div>
+
+        <button
+          v-if="logsExpanded"
+          type="button"
+          class="am-log-toggle"
+          :class="{ active: errorsOnly }"
+          title="仅显示错误日志"
+          @click="errorsOnly = !errorsOnly"
+        >
+          仅错误
+        </button>
+
         <div class="am-segmented mini">
           <button
             type="button"
@@ -134,7 +176,8 @@ onBeforeUnmount(() => {
 
     <div v-show="logsExpanded" ref="logBodyRef" class="am-terminal-body am-mono" :style="{ height: terminalHeight + 'px' }">
       <div v-if="currentLogs.length === 0" class="am-term-empty">暂无日志输出</div>
-      <div v-for="(ln, idx) in currentLogs" :key="idx" class="am-term-line" :class="lineClass(ln)">
+      <div v-else-if="filteredLogs.length === 0 && hasActiveFilter" class="am-term-empty">无匹配日志</div>
+      <div v-for="(ln, idx) in filteredLogs" :key="idx" class="am-term-line" :class="lineClass(ln)">
         {{ ln }}
       </div>
     </div>

@@ -22,6 +22,22 @@ function stateMeta(task) {
       return { label: '失败', dot: 'var(--am-red)' }
   }
 }
+function artifactSummary(task) {
+  return [
+    task.has3DTiles && '3D',
+    task.hasDsm && 'DSM',
+    task.hasDtm && 'DTM',
+    task.hasOrthophoto && 'DOM'
+  ].filter(Boolean).join('/')
+}
+
+function metaSummary(task) {
+  const parts = [stateMeta(task).label]
+  if (task.imagesCount > 0) parts.push(`${task.imagesCount} 张`)
+  const artifacts = artifactSummary(task)
+  if (artifacts) parts.push(artifacts)
+  return parts.join(' · ')
+}
 </script>
 
 <template>
@@ -48,11 +64,8 @@ function stateMeta(task) {
           <span class="am-item-name" :title="item.name">{{ item.name }}</span>
           <span class="am-dot" :style="{ backgroundColor: stateMeta(item).dot }"></span>
         </div>
-        <div class="am-sidebar-item-sub">
-          <span>{{ stateMeta(item).label }}</span>
-          <span v-if="item.has3DTiles || item.hasDsm || item.hasOrthophoto">
-            · {{ [item.has3DTiles && '3D', item.hasDsm && 'DSM', item.hasOrthophoto && 'DOM'].filter(Boolean).join('/') }}
-          </span>
+        <div class="am-sidebar-item-sub" :title="metaSummary(item)">
+          {{ metaSummary(item) }}
         </div>
       </div>
 

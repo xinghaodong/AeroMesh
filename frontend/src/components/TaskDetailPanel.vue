@@ -1,8 +1,38 @@
 <script setup>
-import { AddOutline, CubeOutline, FolderOpenOutline } from '@vicons/ionicons5'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import {
+  AddOutline,
+  CheckmarkOutline,
+  CopyOutline,
+  CubeOutline,
+  FolderOpenOutline
+} from '@vicons/ionicons5'
 import { useAppStore } from '../stores/appStore'
 
 const store = useAppStore()
+const copiedKey = ref('')
+let copyTimer = null
+
+const presetLabel = computed(() => {
+  const p = store.selectedTask?.preset
+  if (p === 'fast') return '极速预览'
+  if (p === 'standard') return '标准三维'
+  return '历史导入'
+})
+
+const artifactItems = computed(() => {
+  const t = store.selectedTask
+  if (!t) return []
+  return [
+    { key: '3dtiles', label: '3D Tiles (KTX2)', ok: !!t.has3DTiles, action: () => store.openPreview(t.id), tip: '点击打开浏览器三维预览' },
+    { key: 'dsm', label: 'DSM', ok: !!t.hasDsm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
+    { key: 'dtm', label: 'DTM', ok: !!t.hasDtm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
+    { key: 'dom', label: '正射 DOM', ok: !!t.hasOrthophoto, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' }
+  ]
+})
+
+
+const artifactCount = computed(() => artifactItems.value.filter(i => i.ok).length)
 
 function stateMeta(task) {
   switch (task.status) {
@@ -34,10 +64,36 @@ function formatDuration(t) {
   return `${Math.floor(min / 60)} 小时 ${min % 60} 分`
 }
 
+function formatFinishedTime(ts) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function copyText(key, value) {
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+    copiedKey.value = key
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, 1500)
+  } catch {
+    copiedKey.value = ''
+  }
+}
+
 function openNewTask() {
   store.newTaskError = ''
   store.showNewTask = true
 }
+
+onBeforeUnmount(() => {
+  clearTimeout(copyTimer)
+})
 </script>
 
 <template>
@@ -46,17 +102,50 @@ function openNewTask() {
       <div class="am-detail-header">
         <div class="am-detail-title-wrap">
           <h2 class="am-detail-title">{{ store.selectedTask.name }}</h2>
-          <div class="am-detail-meta am-mono">
-            <span>{{ store.selectedTask.nodeUuid || store.selectedTask.id }}</span>
-            <span>·</span>
-            <span>{{ store.selectedTask.preset === 'fast' ? '极速预览' : store.selectedTask.preset === 'standard' ? '标准三维' : '历史导入' }}</span>
-            <span v-if="store.selectedTask.imagesCount > 0">· {{ store.selectedTask.imagesCount }} 张</span>
+          <div class="am-detail-meta">
+            <span>{{ presetLabel }}</span>
+            <span v-if="store.selectedTask.imagesCount > 0">· {{ store.selectedTask.imagesCount }} 张照片</span>
             <span>· 用时 {{ formatDuration(store.selectedTask) }}</span>
+            <span v-if="store.selectedTask.finishedAt">· 完成于 {{ formatFinishedTime(store.selectedTask.finishedAt) }}</span>
+            <span class="am-detail-uuid am-mono">
+              · {{ store.selectedTask.nodeUuid || store.selectedTask.id }}
+              <button
+                type="button"
+                class="am-inline-copy"
+                :class="{ copied: copiedKey === 'id' }"
+                :title="copiedKey === 'id' ? '已复制任务 ID' : '复制任务 ID'"
+                @click="copyText('id', store.selectedTask.nodeUuid || store.selectedTask.id)"
+              >
+                <n-icon size="12">
+                  <CheckmarkOutline v-if="copiedKey === 'id'" />
+                  <CopyOutline v-else />
+                </n-icon>
+              </button>
+            </span>
           </div>
         </div>
         <div class="am-status-pill">
           <span class="am-dot" :style="{ backgroundColor: stateMeta(store.selectedTask).dot }"></span>
           <span>{{ stateMeta(store.selectedTask).label }}</span>
+        </div>
+      </div>
+
+      <div class="am-summary-grid">
+        <div class="am-stat-card">
+          <div class="am-stat-label">建模预设</div>
+          <div class="am-stat-value">{{ presetLabel }}</div>
+        </div>
+        <div class="am-stat-card">
+          <div class="am-stat-label">航拍照片</div>
+          <div class="am-stat-value">{{ store.selectedTask.imagesCount > 0 ? `${store.selectedTask.imagesCount} 张` : '-' }}</div>
+        </div>
+        <div class="am-stat-card">
+          <div class="am-stat-label">总耗时</div>
+          <div class="am-stat-value">{{ formatDuration(store.selectedTask) }}</div>
+        </div>
+        <div class="am-stat-card">
+          <div class="am-stat-label">已产出成果</div>
+          <div class="am-stat-value">{{ artifactCount }} / {{ artifactItems.length }}</div>
         </div>
       </div>
 
@@ -92,7 +181,19 @@ function openNewTask() {
       <div class="am-action-bar">
         <button
           type="button"
-          class="am-pill-btn solid-accent"
+          class="am-pill-btn"
+          :class="{ 'solid-accent': store.selectedTask.has3DTiles }"
+          :disabled="!store.selectedTask.has3DTiles"
+          @click="store.openPreview(store.selectedTask.id)"
+        >
+          <n-icon size="13"><CubeOutline /></n-icon>
+          <span>浏览器三维预览</span>
+        </button>
+
+        <button
+          type="button"
+          class="am-pill-btn"
+          :class="{ 'solid-accent': !store.selectedTask.has3DTiles && !!store.selectedTask.outputDir }"
           :disabled="!store.selectedTask.outputDir"
           @click="store.openFolder(store.selectedTask.outputDir)"
         >
@@ -100,14 +201,7 @@ function openNewTask() {
           <span>打开产物目录</span>
         </button>
 
-        <button
-          type="button"
-          class="am-pill-btn"
-          :disabled="!store.selectedTask.has3DTiles"
-          @click="store.openPreview(store.selectedTask.id)"
-        >
-          浏览器三维预览
-        </button>
+        <span class="am-action-spacer"></span>
 
         <button
           v-if="['waiting', 'uploading', 'queued', 'running'].includes(store.selectedTask.status)"
@@ -121,7 +215,7 @@ function openNewTask() {
         <button
           v-else
           type="button"
-          class="am-pill-btn"
+          class="am-pill-btn danger"
           @click="store.removeTask(store.selectedTask.id)"
         >
           移出列表
@@ -130,23 +224,68 @@ function openNewTask() {
 
       <div class="am-section-title" style="margin-top: 18px">任务路径与产出清单</div>
       <div class="am-group-card">
-        <div class="am-form-row compact">
-          <span class="am-row-title">成果目录</span>
-          <span class="am-mono am-path-text">{{ store.selectedTask.outputDir || '待上传后分配' }}</span>
+        <div class="am-detail-kv-row">
+          <span class="am-detail-kv-label">成果目录</span>
+          <div class="am-detail-kv-value">
+            <span class="am-mono am-path-text" :title="store.selectedTask.outputDir || ''">
+              {{ store.selectedTask.outputDir || '待上传后分配' }}
+            </span>
+            <button
+              v-if="store.selectedTask.outputDir"
+              type="button"
+              class="am-inline-copy"
+              :class="{ copied: copiedKey === 'outputDir' }"
+              :title="copiedKey === 'outputDir' ? '已复制路径' : '复制成果目录路径'"
+              @click="copyText('outputDir', store.selectedTask.outputDir)"
+            >
+              <n-icon size="13">
+                <CheckmarkOutline v-if="copiedKey === 'outputDir'" />
+                <CopyOutline v-else />
+              </n-icon>
+            </button>
+          </div>
         </div>
         <div class="am-divider"></div>
-        <div v-if="store.selectedTask.photoDir" class="am-form-row compact">
-          <span class="am-row-title">原始照片</span>
-          <span class="am-mono am-path-text">{{ store.selectedTask.photoDir }}</span>
-        </div>
-        <div v-if="store.selectedTask.photoDir" class="am-divider"></div>
-        <div class="am-form-row compact">
-          <span class="am-row-title">已产出成果</span>
-          <div class="am-artifact-row">
-            <span class="am-chip" :class="{ ok: store.selectedTask.has3DTiles }">3D Tiles (KTX2)</span>
-            <span class="am-chip" :class="{ ok: store.selectedTask.hasDsm }">DSM</span>
-            <span class="am-chip" :class="{ ok: store.selectedTask.hasDtm }">DTM</span>
-            <span class="am-chip" :class="{ ok: store.selectedTask.hasOrthophoto }">正射 DOM</span>
+        <template v-if="store.selectedTask.photoDir">
+          <div class="am-detail-kv-row">
+            <span class="am-detail-kv-label">原始照片</span>
+            <div class="am-detail-kv-value">
+              <span class="am-mono am-path-text" :title="store.selectedTask.photoDir">
+                {{ store.selectedTask.photoDir }}
+              </span>
+              <button
+                type="button"
+                class="am-inline-copy"
+                :class="{ copied: copiedKey === 'photoDir' }"
+                :title="copiedKey === 'photoDir' ? '已复制路径' : '复制原始照片路径'"
+                @click="copyText('photoDir', store.selectedTask.photoDir)"
+              >
+                <n-icon size="13">
+                  <CheckmarkOutline v-if="copiedKey === 'photoDir'" />
+                  <CopyOutline v-else />
+                </n-icon>
+              </button>
+            </div>
+          </div>
+          <div class="am-divider"></div>
+        </template>
+        <div class="am-detail-kv-row">
+          <span class="am-detail-kv-label">已产出成果</span>
+          <div class="am-detail-kv-value">
+            <div class="am-artifact-row">
+              <button
+                v-for="item in artifactItems"
+                :key="item.key"
+                type="button"
+                class="am-chip"
+                :class="{ ok: item.ok, clickable: item.ok }"
+                :disabled="!item.ok"
+                :title="item.ok ? item.tip : '未生成'"
+                @click="item.ok && item.action()"
+              >
+                {{ item.label }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
