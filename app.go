@@ -139,17 +139,22 @@ func (a *App) attachRuntime(wailsApp *application.App, mainWindow *application.W
 	}
 }
 
+func restoreMainWindow(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	if win.IsMinimised() {
+		win.UnMinimise()
+	}
+	win.Show()
+	win.Focus()
+}
+
 func (a *App) handleNotificationResponse(result notifications.NotificationResult) {
 	if result.Error != nil {
 		return
 	}
-	if a.mainWindow != nil {
-		if a.mainWindow.IsMinimised() {
-			a.mainWindow.UnMinimise()
-		}
-		a.mainWindow.Show()
-		a.mainWindow.Focus()
-	}
+	restoreMainWindow(a.mainWindow)
 	if taskID, ok := result.Response.UserInfo["taskId"].(string); ok && taskID != "" {
 		a.emitEvent("task:focus", taskID)
 	}

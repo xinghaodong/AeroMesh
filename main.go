@@ -7,8 +7,10 @@ package main
 import (
 	"embed"
 	"log"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
@@ -22,6 +24,7 @@ func main() {
 	notifier := notifications.New()
 	appService := NewApp(assets)
 
+	var quitting atomic.Bool
 	wailsApp := application.New(application.Options{
 		Name:        "AeroMesh",
 		Description: "AeroMesh - 实景三维重建工作台",
@@ -36,6 +39,10 @@ func main() {
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
+		ShouldQuit: func() bool {
+			quitting.Store(true)
+			return true
+		},
 	})
 
 	mainWindow := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -47,6 +54,34 @@ func main() {
 		BackgroundColour: application.NewRGB(28, 28, 30),
 		URL:              "/",
 	})
+
+	mainWindow.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if quitting.Load() {
+			return
+		}
+		e.Cancel()
+		mainWindow.Hide()
+	})
+
+	tray := wailsApp.SystemTray.New()
+	tray.SetIcon(appIcon)
+	tray.SetTooltip("AeroMesh - 实景三维重建工作台")
+	tray.OnClick(func() {
+		restoreMainWindow(mainWindow)
+	})
+	tray.OnDoubleClick(func() {
+		restoreMainWindow(mainWindow)
+	})
+
+	trayMenu := application.NewMenu()
+	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) {
+		restoreMainWindow(mainWindow)
+	})
+	trayMenu.AddSeparator()
+	trayMenu.Add("退出 AeroMesh").OnClick(func(_ *application.Context) {
+		wailsApp.Quit()
+	})
+	tray.SetMenu(trayMenu)
 
 	appService.attachRuntime(wailsApp, mainWindow, notifier)
 
