@@ -20,28 +20,31 @@
 
 **AeroMesh** targets **air-gapped intranet and local workstation** photogrammetry workflows (**Windows x64 available now; Linux / Docker planned**).
 
-It decouples the lightweight desktop shell (~tens of MB) from the heavy photogrammetry engine runtime (**ODX / NodeODX + Obj2Tiles + PoissonRecon**), features automatic CPU/RAM concurrency scheduling, persistent multi-task queueing, offline 3D Tiles (KTX2) Cesium inspection, HTTP `Range` resumable engine downloads, and air-gapped intranet `.zip` engine import.
+It decouples the desktop shell from the photogrammetry engine runtime (**ODX / NodeODX + Obj2Tiles + PoissonRecon**), providing hardware-aware queueing, offline terrain tiling, local Cesium 3D preview, and background system tray support.
 
 ---
 
 ## Key Features
 
-- **Decoupled Engine Governance & Air-Gapped Intranet Support**
-  - Strict directory separation: `AppDir` (app binary), `ConfigDir` (`config.json`), `EnginesDir` (portable runtimes), and `WorkDir` (`data` & `tmp` linked via NTFS Junctions on Windows).
-  - Online HTTP `Range` resumable engine download (with `302` redirect expiry recovery) + SHA-256 verification + ZipSlip-safe extraction + `nodeodx --powercycle` startup probe.
-  - Multi-version switching (`active.json` `Current` / `Previous`) with automatic startup rollback on failure, plus local `.zip` offline import for air-gapped environments.
-- **Hardware-Aware Task Queue & Process Supervision**
-  - Automatic CPU logical core & physical RAM detection (`internal/config/planner.go`) to balance parallel queue slots (`-q`), per-task thread caps (capped at 24), and KTX2 transcoding threads.
-  - Persistent `tasks.json` queue with a serialized photo-upload worker, real-time console logs, automatic deliverable discovery (`3D Tiles (KTX2)`, `DSM`, `DTM`, `Orthophoto DOM`), and Windows sleep prevention during overnight jobs.
-  - Win32 Job Objects (`supervisor_windows.go`) / Unix process groups (`supervisor_unix.go`) prevent orphaned reconstruction processes when stopping or exiting.
-- **Offline Local Cesium 3D Viewer**
-  - Loopback-only (`127.0.0.1`) HTTP server protected by a random per-session token and path-traversal guards (`internal/viewer`), serving embedded offline CesiumJS assets + KTX2 `basis_transcoder.wasm` and local `tileset.json`.
+- **Decoupled Engine & Offline Deployment**
+  - Separated directories for the app binary, config, engine runtimes, and task data so upgrades never overwrite project outputs.
+  - Supports online engine downloads via manifest or local `.zip` offline import, with multi-version switching and automatic rollback.
+- **Hardware-Aware Queue & Scheduling**
+  - Detects CPU cores and RAM automatically to balance parallel queue slots and thread limits.
+  - Persists the task queue with sequential photo uploads, prevents OS sleep during overnight runs, and provides searchable live logs.
+  - Auto-discovers `3D Tiles (KTX2)`, `DSM`, `DTM`, `Orthophoto DOM`, and terrain tiles; cleans up child processes on exit.
+- **Native Desktop Experience**
+  - Minimizes to the system tray for long background jobs and sends native Windows notifications on task completion or failure.
+- **Offline 3D Viewer & Terrain Tiling**
+  - Loopback-only local preview server (session-token scoped) serving offline CesiumJS, 3D Tiles meshes, and point clouds.
+  - Zero-Docker Quantized-Mesh `DTM / DSM` terrain tiling using the engine's bundled Python environment (`rasterio + pymartini + quantized-mesh-encoder`), with orthophoto DOM draping in the viewer.
 
 ### Roadmap
 
-- [x] **Stage 1**: Decoupled portable engine supervisor, hardware scheduler, multi-task queue, and offline Cesium 3D Tiles preview
-- [x] **Stage 2**: Engine manifest (`engine-manifest.json`), `Range` resumable downloader, SHA-256 verification, version rollback, intranet offline import, and trimmed packaging script
-- [ ] **Stage 3**: Native `ctb-tile` (`Quantized-Mesh`) terrain tiling pipeline (`internal/terrain`)
+- [x] **Stage 1**: Portable engine hosting, hardware scheduler, task queue, and offline Cesium 3D Tiles preview
+- [x] **Stage 2**: Engine manifest, online download, offline `.zip` import, version rollback, and trimmed packaging script
+- [x] **Stage 3**: Zero-Docker offline Quantized-Mesh terrain tiling (`internal/terrain`) and orthophoto DOM draping
+- [x] **UX & Platform**: Wails v3 migration, native notifications, system tray, bundled open-source fonts, and wide-screen detail layout polish
 - [ ] **Stage 4**: Advanced ODX reconstruction parameter drawer
 - [ ] **Stage 5**: Linux / Docker engine packaging & CI/CD automated multi-platform release builds
 
@@ -51,35 +54,36 @@ It decouples the lightweight desktop shell (~tens of MB) from the heavy photogra
 
 ```text
 aeromesh/
-├── main.go                     # Wails entry point & //go:embed frontend/dist
-├── app.go                      # Wails-bound backend controller (engine, queue, preview)
-├── app_updater.go              # Wails-bound engine manager & app update check APIs
-├── openfolder_*.go             # Cross-platform OS file explorer launcher (//go:build)
-├── go.mod / go.sum             # Go module manifest & cryptographic dependency checksums
+├── main.go                     # Wails v3 entry point, system tray & //go:embed assets
+├── app.go                      # Backend bridge controller (engine, queue, preview, terrain)
+├── app_updater.go              # Engine manager & update check bindings
+├── openfolder_*.go             # Cross-platform file explorer launcher (//go:build)
+├── go.mod / go.sum             # Go module manifest
 ├── Taskfile.yml                # Wails v3 build & task configuration
 ├── scripts/
 │   └── package_engine.ps1      # Trimmed engine archive & engine-manifest.json generator
-├── internal/                   # Private Go business packages
+├── internal/                   # Core Go packages
 │   ├── config/                 # Directory layout, config.json persistence, hardware planner
-│   ├── engine/                 # Portable ODX/NodeODX lifecycle, venv relocation, Job Object
-│   ├── nodeodx/                # HTTP client for NodeODX's 8 task lifecycle endpoints
-│   ├── tasks/                  # Persistent tasks.json queue, serial uploader, output scanner
-│   ├── updater/                # Manifest parser, Range downloader, ZipSlip-safe installer
-│   ├── viewer/                 # Token-gated 127.0.0.1 offline Cesium & 3D Tiles HTTP server
-│   └── terrain/                # Reserved for Stage 3 DEM / ctb-tile terrain pipeline
-├── frontend/                   # Pure JS + Vue 3 + Vite 8 + Naive UI (MPA)
+│   ├── engine/                 # Engine lifecycle, environment relocation, process supervision
+│   ├── nodeodx/                # NodeODX HTTP API client
+│   ├── tasks/                  # Task queue persistence, upload worker, logs & artifact scanner
+│   ├── updater/                # Manifest parser, downloader, checksum verification & installer
+│   ├── viewer/                 # Offline loopback server for Cesium, 3D Tiles, DOM & terrain
+│   └── terrain/                # Offline Quantized-Mesh terrain tiling (embedded Python script)
+├── frontend/                   # Vue 3 + Vite 8 + Naive UI (MPA)
 │   ├── index.html / viewer.html
-│   ├── jsconfig.json           # JS module & Wails typing check configuration
-│   ├── vite.config.js          # Vite 8 MPA + NaiveUI auto-import + Cesium runtime copy
-│   ├── package.json            # vue 3, vite 8, naive-ui, pinia, cesium
-│   ├── bindings/               # Auto-generated Go <-> JS bindings (do not edit manually)
+│   ├── jsconfig.json           # JS module resolution config
+│   ├── vite.config.js          # Vite 8 MPA & Cesium runtime asset copy
+│   ├── package.json            # Frontend dependencies
+│   ├── bindings/               # Auto-generated Wails v3 bindings (do not edit manually)
 │   └── src/
-│       ├── components/         # TopBar, TaskQueueSidebar, TaskDetailPanel, Drawers, Terminal
-│       ├── stores/appStore.js  # Pinia store & Wails runtime event listeners
-│       ├── viewer/             # Standalone offline CesiumJS 3D Tiles viewer app
-│       └── types/wails.d.ts    # Type declarations for window.go / window.runtime
-├── bin/                        # Compiled production binaries & installers
-└── build/                      # Wails v3 Taskfiles, app icons, Windows manifest & NSIS scripts
+│       ├── components/         # Top bar, task queue, detail panel, drawers & log console
+│       ├── stores/appStore.js  # Pinia store & Wails event listeners
+│       ├── theme/              # Bundled open-source font configuration
+│       ├── viewer/             # Standalone offline Cesium 3D viewer
+│       └── types/wails.d.ts    # Type declarations
+├── bin/                        # Build output directory
+└── build/                      # Wails v3 platform Taskfiles, icons & Windows packaging config
 ```
 
 ---
@@ -104,24 +108,27 @@ wails3 doctor
 wails3 dev
 
 # 3. Run Go unit tests & static checks
-go vet ./internal/...
-go test -v -count=1 ./internal/...
+go vet ./...
+go test -count=1 ./...
 
 # 4. Regenerate Wails v3 JS bindings after adding/modifying exported Go methods
 wails3 generate bindings -clean=true
 
-# 5. Build production binary (output: bin/aeromesh.exe) & Windows installer
+# 5. Build production binary (output: bin/aeromesh.exe) & Windows installer (requires NSIS)
 wails3 build
 wails3 package
 ```
 
 ### Packaging a Portable Engine Bundle (Maintainers)
 
+Install `pymartini` and `quantized-mesh-encoder` (pre-built `cp312 win_amd64` wheels) into the engine source `venv` before packaging:
+
 ```powershell
+& "<engine-src>\odx\venv\Scripts\python.exe" -m pip install --only-binary=:all: pymartini==0.6.0 quantized-mesh-encoder==0.5.0
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package_engine.ps1
 ```
 
-This excludes `nodeodx/data`, `nodeodx/tmp`, `nodeodx/tests`, and `__pycache__`, packs a clean `.zip` via `7z.exe`, and generates `dist-engine/engine-manifest.json` with SHA-256 checksums.
+This excludes temporary data and cache directories, produces a clean `.zip`, and generates `dist-engine/engine-manifest.json` with SHA-256 checksums.
 
 ---
 

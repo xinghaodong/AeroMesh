@@ -15,5 +15,3 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	golang.org/x/term v0.46.0 // indirect
 )
-
-// replace github.com/wailsapp/wails/v2 v2.17.3 => C:\Users\97511\go\pkg\mod
