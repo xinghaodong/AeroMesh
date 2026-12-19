@@ -8,3 +8,4 @@ dist-engine
 frontend/package.json.md5
 __pycache__/
 *.pyc
+.vscode/settings.json
