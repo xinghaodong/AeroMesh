@@ -22,9 +22,10 @@ import (
 )
 
 // OptionSpec mirrors NodeODX GET /options schema.
+// Domain may be a string (e.g. "integer: 1 <= x <= 14") or a JSON string array for enums.
 type OptionSpec struct {
 	Name   string `json:"name"`
-	Domain string `json:"domain"`
+	Domain any    `json:"domain"`
 	Type   string `json:"type"`
 	Value  any    `json:"value"`
 	Help   string `json:"help"`

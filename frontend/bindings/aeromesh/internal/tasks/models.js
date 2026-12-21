@@ -7,6 +7,235 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
+ * OptionGroupMeta describes a UI category for ODX parameters.
+ */
+export class OptionGroupMeta {
+    /**
+     * Creates a new OptionGroupMeta instance.
+     * @param {Partial<OptionGroupMeta>} [$$source = {}] - The source object to create the OptionGroupMeta.
+     */
+    constructor($$source = {}) {
+        if (!("key" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["key"] = "";
+        }
+        if (!("label" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["label"] = "";
+        }
+        if (!("order" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["order"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new OptionGroupMeta instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {OptionGroupMeta}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new OptionGroupMeta(/** @type {Partial<OptionGroupMeta>} */($$parsedSource));
+    }
+}
+
+/**
+ * OptionSchemaItem is an enriched, frontend-ready ODX parameter specification.
+ */
+export class OptionSchemaItem {
+    /**
+     * Creates a new OptionSchemaItem instance.
+     * @param {Partial<OptionSchemaItem>} [$$source = {}] - The source object to create the OptionSchemaItem.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("type" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["type"] = "";
+        }
+        if (!("defaultValue" in $$source)) {
+            /**
+             * @member
+             * @type {any}
+             */
+            this["defaultValue"] = null;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | null | undefined}
+             */
+            this["min"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | null | undefined}
+             */
+            this["max"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | null | undefined}
+             */
+            this["step"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string[] | undefined}
+             */
+            this["choices"] = undefined;
+        }
+        if (!("label" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["label"] = "";
+        }
+        if (!("description" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["description"] = "";
+        }
+        if (!("help" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["help"] = "";
+        }
+        if (!("group" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["group"] = "";
+        }
+        if (!("groupLabel" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["groupLabel"] = "";
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["dangerWarning"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new OptionSchemaItem instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {OptionSchemaItem}
+     */
+    static createFrom($$source = {}) {
+        const $$createField6_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("choices" in $$parsedSource) {
+            $$parsedSource["choices"] = $$createField6_0($$parsedSource["choices"]);
+        }
+        return new OptionSchemaItem(/** @type {Partial<OptionSchemaItem>} */($$parsedSource));
+    }
+}
+
+/**
+ * OptionsCatalogResponse bundles enriched options, groups, and per-preset baseline maps.
+ */
+export class OptionsCatalogResponse {
+    /**
+     * Creates a new OptionsCatalogResponse instance.
+     * @param {Partial<OptionsCatalogResponse>} [$$source = {}] - The source object to create the OptionsCatalogResponse.
+     */
+    constructor($$source = {}) {
+        if (!("source" in $$source)) {
+            /**
+             * "live" or "fallback"
+             * @member
+             * @type {string}
+             */
+            this["source"] = "";
+        }
+        if (!("groups" in $$source)) {
+            /**
+             * @member
+             * @type {OptionGroupMeta[]}
+             */
+            this["groups"] = [];
+        }
+        if (!("options" in $$source)) {
+            /**
+             * @member
+             * @type {OptionSchemaItem[]}
+             */
+            this["options"] = [];
+        }
+        if (!("presetDefaults" in $$source)) {
+            /**
+             * @member
+             * @type {{ [_ in string]?: { [_ in string]?: any } }}
+             */
+            this["presetDefaults"] = {};
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new OptionsCatalogResponse instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {OptionsCatalogResponse}
+     */
+    static createFrom($$source = {}) {
+        const $$createField1_0 = $$createType2;
+        const $$createField2_0 = $$createType4;
+        const $$createField3_0 = $$createType6;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("groups" in $$parsedSource) {
+            $$parsedSource["groups"] = $$createField1_0($$parsedSource["groups"]);
+        }
+        if ("options" in $$parsedSource) {
+            $$parsedSource["options"] = $$createField2_0($$parsedSource["options"]);
+        }
+        if ("presetDefaults" in $$parsedSource) {
+            $$parsedSource["presetDefaults"] = $$createField3_0($$parsedSource["presetDefaults"]);
+        }
+        return new OptionsCatalogResponse(/** @type {Partial<OptionsCatalogResponse>} */($$parsedSource));
+    }
+}
+
+/**
  * TaskRecord persists metadata and live status for a single reconstruction job.
  */
 export class TaskRecord {
@@ -169,6 +398,13 @@ export class TaskRecord {
              */
             this["terrainError"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {{ [_ in string]?: any } | undefined}
+             */
+            this["customOptions"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -179,7 +415,11 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
+        const $$createField22_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("customOptions" in $$parsedSource) {
+            $$parsedSource["customOptions"] = $$createField22_0($$parsedSource["customOptions"]);
+        }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }
 }
@@ -203,3 +443,12 @@ export const TaskState = {
     StateFailed: "failed",
     StateCanceled: "canceled",
 };
+
+// Private type creation functions
+const $$createType0 = $Create.Array($Create.Any);
+const $$createType1 = OptionGroupMeta.createFrom;
+const $$createType2 = $Create.Array($$createType1);
+const $$createType3 = OptionSchemaItem.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = $Create.Map($Create.Any, $Create.Any);
+const $$createType6 = $Create.Map($Create.Any, $$createType5);

@@ -479,8 +479,37 @@ func (a *App) ClearTaskLogs(taskID string) {
 	a.tasks.ClearLogs(taskID)
 }
 
-// EnqueueTask scans photoDir and appends a new task into the queue using auto/configured thread limits.
+// GetOptionsCatalog fetches live NodeODX /options when running, falling back to built-in specs otherwise.
+func (a *App) GetOptionsCatalog() tasks.OptionsCatalogResponse {
+	if baseURL, token, ok := a.backend.Endpoint(); ok {
+		client := nodeodx.NewClient(baseURL, token)
+		if raw, err := client.GetOptions(context.Background()); err == nil && len(raw) > 0 {
+			return tasks.BuildOptionsCatalog(raw, "live")
+		}
+	}
+	return tasks.BuildOptionsCatalog(tasks.FallbackRawOptions(), "fallback")
+}
+
+// CountPhotosInDir counts supported aerial image files inside photoDir without queueing a task.
+func (a *App) CountPhotosInDir(photoDir string) (int, error) {
+	cleanPhoto := strings.TrimSpace(photoDir)
+	if cleanPhoto == "" || !filepath.IsAbs(filepath.Clean(cleanPhoto)) {
+		return 0, errors.New("请选择有效的航拍照片绝对目录路径")
+	}
+	images, err := collectImages(cleanPhoto)
+	if err != nil {
+		return 0, fmt.Errorf("无法读取照片目录: %w", err)
+	}
+	return len(images), nil
+}
+
+// EnqueueTask scans photoDir and appends a new task into the queue using preset defaults.
 func (a *App) EnqueueTask(taskName, photoDir, preset string) (tasks.TaskRecord, error) {
+	return a.EnqueueTaskWithOptions(taskName, photoDir, preset, nil)
+}
+
+// EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and appends a new task into the queue.
+func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOptions map[string]any) (tasks.TaskRecord, error) {
 	baseURL, token, ok := a.backend.Endpoint()
 	if !ok {
 		return tasks.TaskRecord{}, errors.New("引擎未启动，请先启动 NodeODX 引擎")
@@ -511,7 +540,17 @@ func (a *App) EnqueueTask(taskName, photoDir, preset string) (tasks.TaskRecord, 
 
 	plan := config.ResolveResourcePlan(cfg, hw)
 	client := nodeodx.NewClient(baseURL, token)
-	return a.tasks.Enqueue(client, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency)
+
+	var schema []tasks.OptionSchemaItem
+	if len(customOptions) > 0 {
+		raw, oerr := client.GetOptions(context.Background())
+		if oerr == nil && len(raw) > 0 {
+			schema = tasks.EnrichOptions(raw)
+		} else {
+			schema = tasks.EnrichOptions(tasks.FallbackRawOptions())
+		}
+	}
+	return a.tasks.EnqueueWithOptions(client, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency, customOptions, schema)
 }
 
 // CancelTask stops a queued or running task.

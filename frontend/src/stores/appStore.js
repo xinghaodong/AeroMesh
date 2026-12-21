@@ -6,11 +6,14 @@ import {
   CancelTask,
   CheckAppUpdate,
   ClearTaskLogs,
+  CountPhotosInDir,
   DeleteEngineVersion,
   EnqueueTask,
+  EnqueueTaskWithOptions,
   FetchEngineManifest,
   GenerateTaskTerrain,
   GetEngineVersions,
+  GetOptionsCatalog,
   GetOverview,
   GetTaskLogs,
   ImportLocalEngineZip,
@@ -42,6 +45,7 @@ export const useAppStore = defineStore('aeromesh', () => {
   const taskSubmitting = ref(false)
   const showNewTask = ref(false)
   const newTaskError = ref('')
+  const optionsCatalog = ref(null)
   const showSettings = ref(false)
   const settingsError = ref('')
   const showEngineManager = ref(false)
@@ -135,7 +139,25 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
   }
 
-  async function enqueueTask(name, photoDir, preset) {
+  async function loadOptionsCatalog() {
+    try {
+      optionsCatalog.value = await GetOptionsCatalog()
+    } catch (err) {
+      engineLogs.value.push(`[WARN] 加载参数目录失败: ${err?.message || err}`)
+    }
+    return optionsCatalog.value
+  }
+
+  async function countPhotosInDir(dir) {
+    if (!dir?.trim()) return 0
+    try {
+      return (await CountPhotosInDir(dir.trim())) || 0
+    } catch {
+      return 0
+    }
+  }
+
+  async function enqueueTask(name, photoDir, preset, customOptions = null) {
     newTaskError.value = ''
     if (!photoDir.trim()) {
       newTaskError.value = '请先选择航拍照片目录'
@@ -143,7 +165,10 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
     taskSubmitting.value = true
     try {
-      const rec = await EnqueueTask(name, photoDir, preset)
+      const hasCustom = customOptions && Object.keys(customOptions).length > 0
+      const rec = hasCustom
+        ? await EnqueueTaskWithOptions(name, photoDir, preset, customOptions)
+        : await EnqueueTask(name, photoDir, preset)
       await selectTask(rec.id)
       logTab.value = 'task'
       return true
@@ -397,6 +422,7 @@ export const useAppStore = defineStore('aeromesh', () => {
     taskSubmitting,
     showNewTask,
     newTaskError,
+    optionsCatalog,
     showSettings,
     settingsError,
     showEngineManager,
@@ -414,6 +440,8 @@ export const useAppStore = defineStore('aeromesh', () => {
     toggleEngine,
     pickDirectory,
     saveSettings,
+    loadOptionsCatalog,
+    countPhotosInDir,
     enqueueTask,
     cancelTask,
     removeTask,

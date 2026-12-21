@@ -57,10 +57,11 @@ type TaskRecord struct {
 	HasDSM         bool      `json:"hasDsm"`
 	HasDTM         bool      `json:"hasDtm"`
 	HasOrthophoto  bool      `json:"hasOrthophoto"`
-	HasTerrainDTM  bool      `json:"hasTerrainDtm"`
-	HasTerrainDSM  bool      `json:"hasTerrainDsm"`
-	TerrainSlicing bool      `json:"terrainSlicing,omitempty"`
-	TerrainError   string    `json:"terrainError,omitempty"`
+	HasTerrainDTM  bool           `json:"hasTerrainDtm"`
+	HasTerrainDSM  bool           `json:"hasTerrainDsm"`
+	TerrainSlicing bool           `json:"terrainSlicing,omitempty"`
+	TerrainError   string         `json:"terrainError,omitempty"`
+	CustomOptions  map[string]any `json:"customOptions,omitempty"`
 }
 
 // EventSink notifies the desktop frontend when task list or logs update.
@@ -75,6 +76,7 @@ type uploadJob struct {
 	images     []string
 	maxConc    int
 	preset     string
+	options    []nodeodx.TaskOption
 	client     *nodeodx.Client
 	cancelChan chan struct{}
 }
@@ -203,8 +205,20 @@ func (m *Manager) ClearLogs(taskID string) {
 	m.mu.Unlock()
 }
 
-// Enqueue adds a new task into the queue without blocking on image upload.
+// Enqueue adds a new task into the queue using preset defaults without custom parameter overrides.
 func (m *Manager) Enqueue(client *nodeodx.Client, name, photoDir, preset string, images []string, maxConc int) (TaskRecord, error) {
+	return m.EnqueueWithOptions(client, name, photoDir, preset, images, maxConc, nil, nil)
+}
+
+// EnqueueWithOptions validates optional custom ODX overrides against schema and queues a new reconstruction task.
+func (m *Manager) EnqueueWithOptions(
+	client *nodeodx.Client,
+	name, photoDir, preset string,
+	images []string,
+	maxConc int,
+	customOptions map[string]any,
+	schema []OptionSchemaItem,
+) (TaskRecord, error) {
 	if client == nil {
 		return TaskRecord{}, errors.New("引擎客户端未就绪")
 	}
@@ -216,23 +230,27 @@ func (m *Manager) Enqueue(client *nodeodx.Client, name, photoDir, preset string,
 	if cleanName == "" {
 		cleanName = filepath.Base(cleanPhoto)
 	}
-	if preset != "fast" {
-		preset = "standard"
-	}
+	normPreset := NormalizePreset(preset)
 	if maxConc <= 0 {
 		maxConc = 8
 	}
 
+	resolvedOpts, cleanCustom, err := ValidateAndMergeOptions(normPreset, maxConc, customOptions, schema)
+	if err != nil {
+		return TaskRecord{}, err
+	}
+
 	id := newShortID()
 	rec := TaskRecord{
-		ID:          id,
-		Name:        cleanName,
-		PhotoDir:    cleanPhoto,
-		Preset:      preset,
-		Status:      StateWaiting,
-		UploadTotal: len(images),
-		ImagesCount: len(images),
-		CreatedAt:   time.Now().UnixMilli(),
+		ID:            id,
+		Name:          cleanName,
+		PhotoDir:      cleanPhoto,
+		Preset:        normPreset,
+		Status:        StateWaiting,
+		UploadTotal:   len(images),
+		ImagesCount:   len(images),
+		CreatedAt:     time.Now().UnixMilli(),
+		CustomOptions: cleanCustom,
 	}
 
 	m.mu.Lock()
@@ -241,14 +259,19 @@ func (m *Manager) Enqueue(client *nodeodx.Client, name, photoDir, preset string,
 	_ = m.saveLocked()
 	m.mu.Unlock()
 
-	m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s）", cleanName, len(images), preset))
+	if len(cleanCustom) > 0 {
+		m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s，自定义参数 %d 项）", cleanName, len(images), normPreset, len(cleanCustom)))
+	} else {
+		m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s）", cleanName, len(images), normPreset))
+	}
 	m.notifyChange()
 
 	m.uploadCh <- uploadJob{
 		taskID:  id,
 		images:  images,
 		maxConc: maxConc,
-		preset:  preset,
+		preset:  normPreset,
+		options: resolvedOpts,
 		client:  client,
 	}
 	return rec, nil
@@ -340,7 +363,10 @@ func (m *Manager) executeUploadAndTrack(job uploadJob) {
 	m.notifyChange()
 	m.appendLog(job.taskID, fmt.Sprintf("[AeroMesh] 开始创建 NodeODX 任务并流式上传 %d 张照片...", len(job.images)))
 
-	opts := PresetOptions(job.preset, job.maxConc)
+	opts := job.options
+	if len(opts) == 0 {
+		opts = PresetOptions(job.preset, job.maxConc)
+	}
 	nodeUUID, err := job.client.InitTask(ctx, recName, opts)
 	if err != nil {
 		m.markUploadFailure(job.taskID, cancel, err)
@@ -645,7 +671,7 @@ func (m *Manager) saveLocked() error {
 	return os.Rename(tmpPath, metaPath)
 }
 
-// PresetOptions converts an AeroMesh preset name into NodeODX options.
+// PresetOptions converts an AeroMesh preset name ("fast", "standard", "fine", "split") into NodeODX options.
 func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 	switch preset {
 	case "fast":
@@ -657,6 +683,58 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 			{Name: "mesh-octree-depth", Value: 9},
 			{Name: "mesh-size", Value: 150000},
 			{Name: "max-concurrency", Value: maxConc},
+			{Name: "use-exif", Value: true},
+		}
+	case "fine":
+		return []nodeodx.TaskOption{
+			{Name: "3d-tiles", Value: true},
+			{Name: "auto-boundary", Value: true},
+			{Name: "cog", Value: true},
+			{Name: "crop", Value: 3},
+			{Name: "dem-gapfill-steps", Value: 3},
+			{Name: "dem-resolution", Value: 5},
+			{Name: "dsm", Value: true},
+			{Name: "dtm", Value: true},
+			{Name: "feature-quality", Value: "high"},
+			{Name: "gltf", Value: true},
+			{Name: "max-concurrency", Value: maxConc},
+			{Name: "mesh-octree-depth", Value: 11},
+			{Name: "mesh-size", Value: 500000},
+			{Name: "orthophoto-png", Value: true},
+			{Name: "orthophoto-resolution", Value: 5},
+			{Name: "pc-classify", Value: true},
+			{Name: "pc-ept", Value: true},
+			{Name: "pc-filter", Value: 5},
+			{Name: "pc-quality", Value: "medium"},
+			{Name: "tiles", Value: true},
+			{Name: "use-exif", Value: true},
+		}
+	case "split":
+		return []nodeodx.TaskOption{
+			{Name: "3d-tiles", Value: true},
+			{Name: "auto-boundary", Value: true},
+			{Name: "cog", Value: true},
+			{Name: "crop", Value: 3},
+			{Name: "dem-gapfill-steps", Value: 3},
+			{Name: "dem-resolution", Value: 5},
+			{Name: "dsm", Value: true},
+			{Name: "dtm", Value: true},
+			{Name: "feature-quality", Value: "medium"},
+			{Name: "gltf", Value: true},
+			{Name: "max-concurrency", Value: maxConc},
+			{Name: "merge", Value: "all"},
+			{Name: "mesh-octree-depth", Value: 10},
+			{Name: "mesh-size", Value: 300000},
+			{Name: "optimize-disk-space", Value: true},
+			{Name: "orthophoto-png", Value: true},
+			{Name: "orthophoto-resolution", Value: 5},
+			{Name: "pc-classify", Value: true},
+			{Name: "pc-ept", Value: true},
+			{Name: "pc-filter", Value: 5},
+			{Name: "pc-quality", Value: "low"},
+			{Name: "split", Value: 250},
+			{Name: "split-overlap", Value: 150},
+			{Name: "tiles", Value: true},
 			{Name: "use-exif", Value: true},
 		}
 	default:

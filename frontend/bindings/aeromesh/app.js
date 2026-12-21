@@ -83,6 +83,15 @@ export function ClearTaskLogs(taskID) {
 }
 
 /**
+ * CountPhotosInDir counts supported aerial image files inside photoDir without queueing a task.
+ * @param {string} photoDir
+ * @returns {$CancellablePromise<number>}
+ */
+export function CountPhotosInDir(photoDir) {
+    return $Call.ByID(3406352017, photoDir);
+}
+
+/**
  * DeleteEngineVersion removes an inactive installed engine version to reclaim disk space.
  * @param {string} version
  * @returns {$CancellablePromise<engine$0.InstalledVersion[]>}
@@ -94,7 +103,7 @@ export function DeleteEngineVersion(version) {
 }
 
 /**
- * EnqueueTask scans photoDir and appends a new task into the queue using auto/configured thread limits.
+ * EnqueueTask scans photoDir and appends a new task into the queue using preset defaults.
  * @param {string} taskName
  * @param {string} photoDir
  * @param {string} preset
@@ -102,6 +111,20 @@ export function DeleteEngineVersion(version) {
  */
 export function EnqueueTask(taskName, photoDir, preset) {
     return $Call.ByID(3513398060, taskName, photoDir, preset).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
+ * EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and appends a new task into the queue.
+ * @param {string} taskName
+ * @param {string} photoDir
+ * @param {string} preset
+ * @param {{ [_ in string]?: any }} customOptions
+ * @returns {$CancellablePromise<tasks$0.TaskRecord>}
+ */
+export function EnqueueTaskWithOptions(taskName, photoDir, preset, customOptions) {
+    return $Call.ByID(1428479258, taskName, photoDir, preset, customOptions).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType3($result);
     }));
 }
@@ -138,12 +161,22 @@ export function GetEngineVersions() {
 }
 
 /**
+ * GetOptionsCatalog fetches live NodeODX /options when running, falling back to built-in specs otherwise.
+ * @returns {$CancellablePromise<tasks$0.OptionsCatalogResponse>}
+ */
+export function GetOptionsCatalog() {
+    return $Call.ByID(2571779590).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType5($result);
+    }));
+}
+
+/**
  * GetOverview returns application metadata, paths, resolved hardware plan, engine status, and task list.
  * @returns {$CancellablePromise<$models.AppOverview>}
  */
 export function GetOverview() {
     return $Call.ByID(3630548360).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType6($result);
     }));
 }
 
@@ -154,7 +187,7 @@ export function GetOverview() {
  */
 export function GetTaskLogs(taskID) {
     return $Call.ByID(3316401101, taskID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -165,7 +198,7 @@ export function GetTaskLogs(taskID) {
  */
 export function ImportLocalEngineZip(zipPath) {
     return $Call.ByID(4133003504, zipPath).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
     }));
 }
 
@@ -184,7 +217,7 @@ export function InstallVCRedist(installerPath) {
  */
 export function ListTasks() {
     return $Call.ByID(3109076673).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType9($result);
     }));
 }
 
@@ -226,7 +259,7 @@ export function RemoveTask(taskID) {
  */
 export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep) {
     return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType6($result);
     }));
 }
 
@@ -237,7 +270,7 @@ export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency,
  */
 export function StartEngine() {
     return $Call.ByID(2191237769).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType9($result);
+        return $$createType10($result);
     }));
 }
 
@@ -256,7 +289,7 @@ export function StartEngineOnlineInstall(manifestURL) {
  */
 export function StopEngine() {
     return $Call.ByID(2525334883).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType9($result);
+        return $$createType10($result);
     }));
 }
 
@@ -267,7 +300,7 @@ export function StopEngine() {
  */
 export function SwitchEngineVersion(version) {
     return $Call.ByID(1604649801, version).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType6($result);
     }));
 }
 
@@ -277,8 +310,9 @@ const $$createType1 = engine$0.InstalledVersion.createFrom;
 const $$createType2 = $Create.Array($$createType1);
 const $$createType3 = tasks$0.TaskRecord.createFrom;
 const $$createType4 = updater$0.EngineManifest.createFrom;
-const $$createType5 = $models.AppOverview.createFrom;
-const $$createType6 = $Create.Array($Create.Any);
-const $$createType7 = updater$0.InstallResult.createFrom;
-const $$createType8 = $Create.Array($$createType3);
-const $$createType9 = engine$0.Status.createFrom;
+const $$createType5 = tasks$0.OptionsCatalogResponse.createFrom;
+const $$createType6 = $models.AppOverview.createFrom;
+const $$createType7 = $Create.Array($Create.Any);
+const $$createType8 = updater$0.InstallResult.createFrom;
+const $$createType9 = $Create.Array($$createType3);
+const $$createType10 = engine$0.Status.createFrom;

@@ -16,8 +16,16 @@ let copyTimer = null
 const presetLabel = computed(() => {
   const p = store.selectedTask?.preset
   if (p === 'fast') return '极速预览'
+  if (p === 'fine') return '精细三维'
+  if (p === 'split') return '大场景分块'
   if (p === 'standard') return '标准三维'
   return '历史导入'
+})
+
+const customOptionChips = computed(() => {
+  const opts = store.selectedTask?.customOptions
+  if (!opts || typeof opts !== 'object') return []
+  return Object.entries(opts).map(([k, v]) => `${k}=${String(v)}`)
 })
 
 const artifactItems = computed(() => {
@@ -309,6 +317,17 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <template v-if="customOptionChips.length > 0">
+          <div class="am-divider"></div>
+          <div class="am-detail-kv-row">
+            <span class="am-detail-kv-label">自定义参数</span>
+            <div class="am-detail-kv-value">
+              <div class="am-artifact-row">
+                <span v-for="chip in customOptionChips" :key="chip" class="am-chip ok am-mono">{{ chip }}</span>
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
 
