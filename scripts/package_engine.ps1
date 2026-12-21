@@ -1,41 +1,93 @@
-﻿# ==============================================================================
-# 脚本说明：AeroMesh 引擎发行版打包工具（Windows PowerShell 脚本，开发者发版使用）
-# 核心职责：
-#   1. 从本机验证通过的引擎目录（$SourceRoot）中剔除测试样本与缓存废料：
-#      - nodeodx/data、nodeodx/tmp、nodeodx/tests、__pycache__、engine.json
-#   2. 调用 7z.exe 压缩生成干净的精简版离线安装包（.zip）；
-#   3. 自动计算压缩包真实字节数、解压后净体积与 SHA-256 指纹，
-#      并同步写出供客户端在线下载/核验使用的 engine-manifest.json 清单文件。
+# ==============================================================================
+# AeroMesh Engine Distribution Packager (Windows PowerShell)
+# 1. Pre-package self-checks (patches, libktx, Obj2Tiles --help, terrain venv).
+#    Fails immediately if any check fails.
+# 2. Packs clean archive via 7z.exe, excluding nodeodx/data, tmp, tests,
+#    __pycache__, and engine.json.
+# 3. Computes archive size, trimmed unpacked size, SHA-256, and writes
+#    engine-manifest.json.
 # ==============================================================================
 
 param(
     [string]$SourceRoot = 'D:\xuexi\go\stage05-verify\engine-portable',
     [string]$OutDir = 'D:\xuexi\go\aeromesh\dist-engine',
-    [string]$Version = '3.8.7-aeromesh.1',
+    [string]$Version = '3.8.7-aeromesh.2',
     [string]$BaseUrl = 'https://github.com/xinghaodong/AeroMesh/releases/download/engine-3.8.7'
 )
 
 $ErrorActionPreference = 'Stop'
 
 $sourceClean = [System.IO.Path]::GetFullPath($SourceRoot)
-if (-not (Test-Path (Join-Path $sourceClean 'odx\run.py'))) {
-    throw "SourceRoot missing odx\run.py: $sourceClean"
-}
-if (-not (Test-Path (Join-Path $sourceClean 'nodeodx\nodeodx.exe'))) {
-    throw "SourceRoot missing nodeodx\nodeodx.exe: $sourceClean"
+
+# ==============================================================================
+# 1. Pre-package Self-Check
+# ==============================================================================
+Write-Output "=== Pre-package Self-Check ($sourceClean) ==="
+
+$requiredFiles = @(
+    @{ Label = 'ODX entry (run.py)';       RelPath = 'odx\run.py' },
+    @{ Label = 'NodeODX executable';       RelPath = 'nodeodx\nodeodx.exe' },
+    @{ Label = '7z archiver';              RelPath = 'nodeodx\apps\7z\7z.exe' },
+    @{ Label = 'Patch: ogctiles.py';       RelPath = 'odx\modules\ogctiles.py' },
+    @{ Label = 'Patch: mesh.py';           RelPath = 'odx\modules\mesh.py' },
+    @{ Label = 'Patch: splitmerge.py';     RelPath = 'odx\stages\splitmerge.py' },
+    @{ Label = 'Binary: Obj2Tiles.exe';    RelPath = 'odx\SuperBuild\install\bin\Obj2Tiles.exe' },
+    @{ Label = 'Binary: PoissonRecon.exe'; RelPath = 'odx\SuperBuild\install\bin\PoissonRecon.exe' },
+    @{ Label = 'Native libktx (ktx.dll)';  RelPath = 'odx\SuperBuild\install\bin\ktx.dll' },
+    @{ Label = 'Engine venv Python';       RelPath = 'odx\venv\Scripts\python.exe' }
+)
+
+foreach ($item in $requiredFiles) {
+    $fullPath = Join-Path $sourceClean $item.RelPath
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        throw "Self-check FAILED: missing $($item.Label) at $fullPath"
+    }
+    $len = (Get-Item -LiteralPath $fullPath).Length
+    Write-Output ("  [OK] {0,-28} ({1} bytes)" -f $item.Label, $len)
 }
 
+# Check Obj2Tiles.exe --help exit code is 0 (CommandLineParser writes help text to stderr)
+$obj2tilesExe = Join-Path $sourceClean 'odx\SuperBuild\install\bin\Obj2Tiles.exe'
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$helpOut = & $obj2tilesExe --help 2>&1 | ForEach-Object { $_.ToString() }
+$objExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEAP
+if ($objExit -ne 0) {
+    throw "Self-check FAILED: Obj2Tiles.exe --help exited with code $objExit"
+}
+$objVerLine = ($helpOut | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
+Write-Output ("  [OK] Obj2Tiles.exe --help         (exit=0, {0})" -f $objVerLine)
+
+# Check pymartini and quantized_mesh_encoder import in engine venv
+$venvPy = Join-Path $sourceClean 'odx\venv\Scripts\python.exe'
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$importOut = & $venvPy -c "import pymartini, quantized_mesh_encoder; print('ok')" 2>&1 | ForEach-Object { $_.ToString() }
+$pyExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEAP
+if ($pyExit -ne 0 -or ($importOut -join "`n").Trim() -ne 'ok') {
+    throw "Self-check FAILED: venv terrain package import failed (exit=$pyExit): $($importOut -join ' ')"
+}
+Write-Output "  [OK] venv terrain imports         (pymartini + quantized_mesh_encoder: ok)"
+
+Write-Output "=== All Self-Checks Passed ==="
+
+# ==============================================================================
+# 2. Pack Archive and Generate Manifest
+# ==============================================================================
 $sevenZ = Join-Path $sourceClean 'nodeodx\apps\7z\7z.exe'
-if (-not (Test-Path $sevenZ)) {
-    throw "7z.exe not found at $sevenZ"
-}
-
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $zipName = "aeromesh-engine-windows-amd64-$Version.zip"
 $zipPath = Join-Path $OutDir $zipName
 $manifestPath = Join-Path $OutDir 'engine-manifest.json'
 
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+
+$packTargets = @('odx', 'nodeodx', 'redist')
+if (Test-Path (Join-Path $sourceClean 'THIRD_PARTY_NOTICES.md')) {
+    $packTargets += 'THIRD_PARTY_NOTICES.md'
+}
 
 Write-Output "Calculating trimmed unpacked size..."
 $unpackedBytes = (
@@ -56,7 +108,7 @@ Push-Location $sourceClean
     '-xr!nodeodx\tests' `
     '-xr!__pycache__' `
     '-xr!engine.json' `
-    $zipPath odx nodeodx redist | Select-Object -Last 6
+    $zipPath @packTargets | Select-Object -Last 6
 $zExit = $LASTEXITCODE
 Pop-Location
 if ($zExit -ne 0) { throw "7z failed with exit $zExit" }
@@ -77,7 +129,7 @@ $manifest = [ordered]@{
     urls          = @(
         "$($BaseUrl.TrimEnd('/'))/$zipName"
     )
-    notes         = 'ODX v3.8.7 + NodeODX v2.4.1 + Obj2Tiles v1.12.0 + ODM PoissonRecon + KTX2/Split patches'
+    notes         = 'ODX v3.8.7 + NodeODX v2.4.1 + Obj2Tiles v1.12.0 (CETCompat=false, libktx) + ODM PoissonRecon + KTX2/Split patches + pymartini/quantized-mesh-encoder'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

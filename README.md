@@ -132,8 +132,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package_engine.ps1
 
 ---
 
-## 开源协议
+## 开源协议与第三方声明
 
 Copyright (C) 2026 xinghaodong
 
-AeroMesh 采用 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源协议（详见 [LICENSE](LICENSE)），与所调用的 ODX / ODM 建模引擎保持一致。
+AeroMesh 采用 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源协议（详见 [LICENSE](LICENSE)），与所调用的 ODX / ODM / NodeODX / Obj2Tiles 建模引擎保持一致。
+
+- 第三方组件与运行库许可证声明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（涵盖 ODX/NodeODX、Obj2Tiles + libktx、PoissonRecon、pymartini、quantized-mesh-encoder、CesiumJS 及 VC++ 运行库）。
+- **引擎 AGPL-3.0 对应源码公开方式**：便携引擎包涉及的修改补丁（`ogctiles.py`、`mesh.py`、`splitmerge.py` 及关闭 `CETCompat` 重编的 `Obj2Tiles v1.12.0` 补丁/对应源码包）随对应 GitHub Release 一同公开提供下载。
