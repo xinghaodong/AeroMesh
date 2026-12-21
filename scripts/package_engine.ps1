@@ -37,6 +37,7 @@ $requiredFiles = @(
     @{ Label = 'NodeODX executable';       RelPath = 'nodeodx\nodeodx.exe' },
     @{ Label = '7z archiver';              RelPath = 'nodeodx\apps\7z\7z.exe' },
     @{ Label = 'Patch: ogctiles.py';       RelPath = 'odx\modules\ogctiles.py' },
+    @{ Label = 'Patch: config.py';         RelPath = 'odx\modules\config.py' },
     @{ Label = 'Patch: mesh.py';           RelPath = 'odx\modules\mesh.py' },
     @{ Label = 'Patch: splitmerge.py';     RelPath = 'odx\stages\splitmerge.py' },
     @{ Label = 'Binary: Obj2Tiles.exe';    RelPath = 'odx\SuperBuild\install\bin\Obj2Tiles.exe' },
@@ -114,6 +115,7 @@ Push-Location $sourceClean
     '-xr!nodeodx\data' `
     '-xr!nodeodx\tmp' `
     '-xr!nodeodx\tests' `
+    '-xr!nodeodx\NodeODX.log' `
     '-xr!__pycache__' `
     '-xr!engine.json' `
     $zipPath @packTargets | Select-Object -Last 6

@@ -67,3 +67,17 @@ func BindWorkspaceJunctions(nodeodxDir, dataDir, tmpDir string) error {
 	}
 	return nil
 }
+
+// DetachWorkspaceJunctions removes symlinks under nodeodxDir without touching target data directories.
+func DetachWorkspaceJunctions(nodeodxDir string) {
+	for _, sub := range []string{"data", "tmp"} {
+		link := filepath.Join(nodeodxDir, sub)
+		fi, err := os.Lstat(link)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(link)
+		}
+	}
+}

@@ -144,3 +144,26 @@ func BindWorkspaceJunctions(nodeodxDir, dataDir, tmpDir string) error {
 	}
 	return nil
 }
+
+// DetachWorkspaceJunctions removes NTFS junctions under nodeodxDir without touching target data directories.
+func DetachWorkspaceJunctions(nodeodxDir string) {
+	for _, sub := range []string{"data", "tmp"} {
+		link := filepath.Join(nodeodxDir, sub)
+		if _, err := os.Lstat(link); err != nil {
+			continue
+		}
+		ptr, perr := windows.UTF16PtrFromString(link)
+		if perr != nil {
+			continue
+		}
+		attrs, aerr := windows.GetFileAttributes(ptr)
+		if aerr != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {
+			continue
+		}
+		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			rm := exec.Command("cmd", "/c", "rmdir", link)
+			rm.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			_ = rm.Run()
+		}
+	}
+}

@@ -79,6 +79,10 @@ func (b *PortableBackend) Start(ctx context.Context, cfg StartConfig, onLog LogH
 	if err := BindWorkspaceJunctions(nodeodxDir, cfg.DataDir, cfg.TmpDir); err != nil {
 		return fail(err)
 	}
+	// Protect existing output folders from NodeODX startup orphan-directory removal after ungraceful exits.
+	if err := SyncNodeODXTasksDump(cfg.DataDir); err != nil {
+		return fail(fmt.Errorf("同步任务保护清单失败: %w", err))
+	}
 	env, err := BuildCleanEnv(odxDir, cfg.WorkDir, cfg.Ktx2Threads)
 	if err != nil {
 		return fail(fmt.Errorf("构造纯净环境变量失败: %w", err))
@@ -106,6 +110,8 @@ func (b *PortableBackend) Start(ctx context.Context, cfg StartConfig, onLog LogH
 		"-p", strconv.Itoa(port),
 		"--token", token,
 		"-q", strconv.Itoa(parallelQueue),
+		"--cleanup_tasks_after", DisableCleanupMinutes,
+		"--cleanup_uploads_after", DisableCleanupMinutes,
 		"--log_level", "info",
 	}
 	if cfg.MaxConcurrency > 0 {

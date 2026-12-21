@@ -55,6 +55,66 @@ func TestRelocateODXVenvAndCleanEnv(t *testing.T) {
 	}
 }
 
+func TestSyncNodeODXTasksDumpProtectsExistingDirs(t *testing.T) {
+	dataDir := t.TempDir()
+	keepUUID := "f94a68f0-fa4a-42d1-97af-f764b39a673c"
+	staleUUID := "11111111-1111-1111-1111-111111111111"
+	if err := os.MkdirAll(filepath.Join(dataDir, keepUUID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "not-a-uuid"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleDump := `[{"uuid":"` + staleUUID + `","status":{"code":40},"dateCreated":1}]`
+	if err := os.WriteFile(filepath.Join(dataDir, "tasks.json"), []byte(staleDump), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SyncNodeODXTasksDump(dataDir); err != nil {
+		t.Fatalf("SyncNodeODXTasksDump failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, keepUUID) {
+		t.Fatalf("expected %s to be protected in tasks.json, got:\n%s", keepUUID, text)
+	}
+	if strings.Contains(text, staleUUID) {
+		t.Fatalf("expected missing dir %s to be pruned from tasks.json, got:\n%s", staleUUID, text)
+	}
+	if strings.Contains(text, "not-a-uuid") {
+		t.Fatalf("expected non-UUID dir to be ignored, got:\n%s", text)
+	}
+}
+
+func TestBindAndDetachWorkspaceJunctionsPreserveTarget(t *testing.T) {
+	tmp := t.TempDir()
+	nodeodxDir := filepath.Join(tmp, "nodeodx")
+	dataDir := filepath.Join(tmp, "work", "data")
+	tmpDir := filepath.Join(tmp, "work", "tmp")
+	_ = os.MkdirAll(nodeodxDir, 0o755)
+	_ = os.MkdirAll(dataDir, 0o755)
+	_ = os.MkdirAll(tmpDir, 0o755)
+
+	sentinel := filepath.Join(dataDir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := BindWorkspaceJunctions(nodeodxDir, dataDir, tmpDir); err != nil {
+		t.Fatalf("BindWorkspaceJunctions failed: %v", err)
+	}
+	DetachWorkspaceJunctions(nodeodxDir)
+	if err := os.RemoveAll(nodeodxDir); err != nil {
+		t.Fatalf("RemoveAll(nodeodxDir) failed: %v", err)
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != "precious" {
+		t.Fatalf("target data was lost after detach+RemoveAll: err=%v got=%q", err, string(got))
+	}
+}
+
 func TestValidateAndDiscoverPortableEngineRoot(t *testing.T) {
 	tmp := t.TempDir()
 	enginesDir := filepath.Join(tmp, "engines")

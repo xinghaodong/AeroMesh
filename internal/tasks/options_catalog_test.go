@@ -157,3 +157,33 @@ func TestManagerEnqueueWithOptionsSendsOverrides(t *testing.T) {
 		t.Fatalf("unexpected submitted options: %+v", got)
 	}
 }
+
+func TestFilterUnsupportedExtendedForLegacyEngine(t *testing.T) {
+	legacySchema := []OptionSchemaItem{
+		{Name: "3d-tiles", Type: "bool"},
+		{Name: "pc-quality", Type: "enum", Choices: []string{"low", "medium"}},
+	}
+	opts, _, err := ValidateAndMergeOptions("fine", 8, nil, legacySchema)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, o := range opts {
+		if optionalExtendedOptions[o.Name] {
+			t.Fatalf("expected extended option %q to be filtered for legacy engine", o.Name)
+		}
+	}
+
+	modernSchema := EnrichOptions(FallbackRawOptions())
+	modernOpts, _, err := ValidateAndMergeOptions("fine", 8, nil, modernSchema)
+	if err != nil {
+		t.Fatalf("unexpected error for modern schema: %v", err)
+	}
+	found := map[string]any{}
+	for _, o := range modernOpts {
+		found[o.Name] = o.Value
+	}
+	if found["3d-tiles-leaf"] != 16 || found["3d-tiles-max-finest"] != 8 || found["3d-tiles-max-texture-size"] != 2048 {
+		t.Fatalf("expected fine 3D Tiles options, got: leaf=%v finest=%v tex=%v",
+			found["3d-tiles-leaf"], found["3d-tiles-max-finest"], found["3d-tiles-max-texture-size"])
+	}
+}

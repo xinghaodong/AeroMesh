@@ -280,6 +280,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	if !opts.SkipHealthProbe {
 		emit("probing", "正在进行引擎健康探活...", 100)
 		if perr := probeNodeODXPowercycle(ctx, odxDir, nodeodxDir); perr != nil {
+			engine.DetachWorkspaceJunctions(nodeodxDir)
 			_ = os.RemoveAll(finalDir)
 			return InstallResult{}, fmt.Errorf("引擎启动探活失败，已保留原版本: %w", perr)
 		}
@@ -415,6 +416,8 @@ func DeleteVersion(enginesDir, version string) error {
 		return errors.New("不能删除当前正在使用的引擎版本")
 	}
 	targetDir := filepath.Join(cleanDir, ver)
+	// Always detach workspace NTFS junctions/symlinks before removing an old engine folder.
+	engine.DetachWorkspaceJunctions(filepath.Join(targetDir, "nodeodx"))
 	if err := os.RemoveAll(targetDir); err != nil {
 		return err
 	}

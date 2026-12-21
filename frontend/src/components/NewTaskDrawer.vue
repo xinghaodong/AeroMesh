@@ -15,7 +15,10 @@ const FALLBACK_DEFAULTS = {
     'feature-quality': 'low',
     'pc-quality': 'lowest',
     'mesh-octree-depth': 9,
-    'mesh-size': 150000
+    'mesh-size': 150000,
+    '3d-tiles-leaf': 64,
+    '3d-tiles-max-finest': 6,
+    '3d-tiles-max-texture-size': 1024
   },
   standard: {
     'feature-quality': 'medium',
@@ -23,7 +26,10 @@ const FALLBACK_DEFAULTS = {
     'mesh-octree-depth': 10,
     'mesh-size': 300000,
     'orthophoto-resolution': 5,
-    'dem-resolution': 5
+    'dem-resolution': 5,
+    '3d-tiles-leaf': 32,
+    '3d-tiles-max-finest': 8,
+    '3d-tiles-max-texture-size': 2048
   },
   fine: {
     'feature-quality': 'high',
@@ -31,7 +37,10 @@ const FALLBACK_DEFAULTS = {
     'mesh-octree-depth': 11,
     'mesh-size': 500000,
     'orthophoto-resolution': 5,
-    'dem-resolution': 5
+    'dem-resolution': 5,
+    '3d-tiles-leaf': 16,
+    '3d-tiles-max-finest': 8,
+    '3d-tiles-max-texture-size': 2048
   }
 }
 
@@ -90,7 +99,10 @@ const coreChips = computed(() => {
     { name: 'feature-quality', label: '特征', value: effectiveVal('feature-quality') || '-' },
     { name: 'pc-quality', label: '点云', value: effectiveVal('pc-quality') || '-' },
     { name: 'mesh-octree-depth', label: '深度', value: effectiveVal('mesh-octree-depth') ?? '-' },
-    { name: 'mesh-size', label: '顶点', value: formatVertices(effectiveVal('mesh-size')) }
+    { name: 'mesh-size', label: '顶点', value: formatVertices(effectiveVal('mesh-size')) },
+    { name: '3d-tiles-max-texture-size', label: '贴图', value: effectiveVal('3d-tiles-max-texture-size') ?? 2048 },
+    { name: '3d-tiles-leaf', label: '瓦片', value: `${effectiveVal('3d-tiles-leaf') ?? 32}m` },
+    { name: '3d-tiles-max-finest', label: '层级', value: `≤${effectiveVal('3d-tiles-max-finest') ?? 8}` }
   ]
   if (preset.value !== 'fast' || isOverridden('orthophoto-resolution') || isOverridden('dem-resolution')) {
     chips.push({ name: 'orthophoto-resolution', label: '正射', value: `${effectiveVal('orthophoto-resolution') ?? 5}cm` })

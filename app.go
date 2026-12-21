@@ -542,13 +542,11 @@ func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOp
 	client := nodeodx.NewClient(baseURL, token)
 
 	var schema []tasks.OptionSchemaItem
-	if len(customOptions) > 0 {
-		raw, oerr := client.GetOptions(context.Background())
-		if oerr == nil && len(raw) > 0 {
-			schema = tasks.EnrichOptions(raw)
-		} else {
-			schema = tasks.EnrichOptions(tasks.FallbackRawOptions())
-		}
+	raw, oerr := client.GetOptions(context.Background())
+	if oerr == nil && len(raw) > 0 {
+		schema = tasks.EnrichOptions(raw)
+	} else {
+		schema = tasks.EnrichOptions(tasks.FallbackRawOptions())
 	}
 	return a.tasks.EnqueueWithOptions(client, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency, customOptions, schema)
 }

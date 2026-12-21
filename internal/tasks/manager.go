@@ -677,6 +677,9 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 	case "fast":
 		return []nodeodx.TaskOption{
 			{Name: "3d-tiles", Value: true},
+			{Name: "3d-tiles-leaf", Value: 64},
+			{Name: "3d-tiles-max-finest", Value: 6},
+			{Name: "3d-tiles-max-texture-size", Value: 1024},
 			{Name: "auto-boundary", Value: true},
 			{Name: "feature-quality", Value: "low"},
 			{Name: "pc-quality", Value: "lowest"},
@@ -688,6 +691,9 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 	case "fine":
 		return []nodeodx.TaskOption{
 			{Name: "3d-tiles", Value: true},
+			{Name: "3d-tiles-leaf", Value: 16},
+			{Name: "3d-tiles-max-finest", Value: 8},
+			{Name: "3d-tiles-max-texture-size", Value: 2048},
 			{Name: "auto-boundary", Value: true},
 			{Name: "cog", Value: true},
 			{Name: "crop", Value: 3},
@@ -712,6 +718,9 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 	case "split":
 		return []nodeodx.TaskOption{
 			{Name: "3d-tiles", Value: true},
+			{Name: "3d-tiles-leaf", Value: 32},
+			{Name: "3d-tiles-max-finest", Value: 8},
+			{Name: "3d-tiles-max-texture-size", Value: 2048},
 			{Name: "auto-boundary", Value: true},
 			{Name: "cog", Value: true},
 			{Name: "crop", Value: 3},
@@ -740,6 +749,9 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 	default:
 		return []nodeodx.TaskOption{
 			{Name: "3d-tiles", Value: true},
+			{Name: "3d-tiles-leaf", Value: 32},
+			{Name: "3d-tiles-max-finest", Value: 8},
+			{Name: "3d-tiles-max-texture-size", Value: 2048},
 			{Name: "auto-boundary", Value: true},
 			{Name: "cog", Value: true},
 			{Name: "crop", Value: 3},

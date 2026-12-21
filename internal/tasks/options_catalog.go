@@ -108,6 +108,9 @@ var optionCNMetaMap = map[string]optionCNMeta{
 
 	// 2. 三维网格与贴图
 	"3d-tiles":                        {label: "生成 Cesium 3D Tiles", description: "将实景网格与点云切片为 OGC 3D Tiles (KTX2) 格式，供 Cesium 流式加载查看。", group: "mesh_texture"},
+	"3d-tiles-leaf":                   {label: "3D Tiles 叶子粒度 (米)", description: "叶子瓦片最小边长，越小切得越细、单块越轻、近看更清晰（默认 32m，精细 16m）。", group: "mesh_texture"},
+	"3d-tiles-max-finest":             {label: "3D Tiles 最大细分层级", description: "自适应八叉树最大细分深度上限（支持到 8~9 层，小测区自动收敛不会切碎）。", group: "mesh_texture"},
+	"3d-tiles-max-texture-size":       {label: "3D Tiles 最大贴图尺寸 (px)", description: "每块瓦片纹理图集最大边长（1024 轻快 / 2048 均衡 / 4096 锐利但占显存）。", group: "mesh_texture"},
 	"gltf":                            {label: "导出 GLB 单体模型", description: "额外导出带纹理的单文件二进制 glTF (.glb)，便于独立展示或导入 Blender/Three.js。", group: "mesh_texture"},
 	"mesh-octree-depth":               {label: "网格八叉树细分层级", description: "控制三维网格细分深度（1~14）。9 适合极速预览，10~11 兼顾细节与内存。", group: "mesh_texture", dangerWarning: "超过 12 级内存与耗时呈指数暴涨，低内存机器慎选"},
 	"mesh-size":                       {label: "网格最大顶点数", description: "限制最终输出三维网格的最大顶点数量（如 300000）。", group: "mesh_texture"},
@@ -191,8 +194,11 @@ type numericBound struct {
 
 // optionNumericBounds caps NodeODX numeric options whose upstream domains omit realistic limits.
 var optionNumericBounds = map[string]numericBound{
-	"mesh-size":               {min: 10000, max: 2000000, step: 50000},
-	"mesh-octree-depth":       {min: 6, max: 14, step: 1},
+	"mesh-size":                 {min: 10000, max: 2000000, step: 50000},
+	"mesh-octree-depth":         {min: 6, max: 14, step: 1},
+	"3d-tiles-leaf":             {min: 8, max: 256, step: 4},
+	"3d-tiles-max-finest":       {min: 3, max: 9, step: 1},
+	"3d-tiles-max-texture-size": {min: 512, max: 4096, step: 512},
 	"orthophoto-resolution":   {min: 0.5, max: 500, step: 0.5},
 	"dem-resolution":          {min: 0.5, max: 500, step: 0.5},
 	"dem-decimation":          {min: 1, max: 100, step: 1},
@@ -236,6 +242,9 @@ func FallbackRawOptions() []nodeodx.OptionSpec {
 		{Name: "no-gpu", Type: "bool", Value: "false", Domain: "", Help: "Disable GPU acceleration."},
 		{Name: "ignore-gsd", Type: "bool", Value: "false", Domain: "", Help: "Ignore GSD estimate."},
 		{Name: "3d-tiles", Type: "bool", Value: "false", Domain: "", Help: "Generate OGC 3D Tiles."},
+		{Name: "3d-tiles-leaf", Type: "float", Value: "32", Domain: "float > 0.0", Help: "Minimum leaf tile edge length in meters."},
+		{Name: "3d-tiles-max-finest", Type: "int", Value: "8", Domain: "integer: 1 <= x <= 10", Help: "Maximum finest octree subdivision level."},
+		{Name: "3d-tiles-max-texture-size", Type: "int", Value: "2048", Domain: "integer: 256 <= x <= 8192", Help: "Maximum atlas texture size per 3D Tiles part."},
 		{Name: "gltf", Type: "bool", Value: "false", Domain: "", Help: "Generate GLB textured model."},
 		{Name: "mesh-octree-depth", Type: "int", Value: "11", Domain: "integer: 1 <= x <= 14", Help: "Octree depth for mesh reconstruction."},
 		{Name: "mesh-size", Type: "int", Value: "200000", Domain: "positive integer", Help: "Max vertex count of output mesh."},
@@ -375,12 +384,38 @@ func NormalizePreset(preset string) string {
 	}
 }
 
+// optionalExtendedOptions are only submitted when advertised by live NodeODX /options,
+// preserving full compatibility with older portable engine builds.
+var optionalExtendedOptions = map[string]bool{
+	"3d-tiles-leaf":             true,
+	"3d-tiles-max-finest":       true,
+	"3d-tiles-max-texture-size": true,
+}
+
+func filterUnsupportedExtended(opts []nodeodx.TaskOption, schema []OptionSchemaItem) []nodeodx.TaskOption {
+	if len(schema) == 0 {
+		return opts
+	}
+	supported := make(map[string]bool, len(schema))
+	for _, s := range schema {
+		supported[s.Name] = true
+	}
+	out := make([]nodeodx.TaskOption, 0, len(opts))
+	for _, o := range opts {
+		if optionalExtendedOptions[o.Name] && !supported[o.Name] {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
 // ValidateAndMergeOptions validates custom overrides against schema and merges them onto preset options.
 // max-concurrency is always enforced by the host scheduler.
 func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]any, schema []OptionSchemaItem) ([]nodeodx.TaskOption, map[string]any, error) {
 	base := PresetOptions(NormalizePreset(preset), maxConc)
 	if len(overrides) == 0 {
-		return base, nil, nil
+		return filterUnsupportedExtended(base, schema), nil, nil
 	}
 
 	schemaMap := make(map[string]OptionSchemaItem, len(schema))
@@ -410,7 +445,7 @@ func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]an
 	}
 
 	if len(clean) == 0 {
-		return base, nil, nil
+		return filterUnsupportedExtended(base, schema), nil, nil
 	}
 
 	indexByName := make(map[string]int, len(base))
@@ -432,7 +467,7 @@ func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]an
 	} else {
 		merged = append(merged, nodeodx.TaskOption{Name: "max-concurrency", Value: maxConc})
 	}
-	return merged, clean, nil
+	return filterUnsupportedExtended(merged, schema), clean, nil
 }
 
 func validateOptionValue(spec OptionSchemaItem, val any) (any, bool, error) {

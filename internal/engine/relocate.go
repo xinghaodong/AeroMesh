@@ -173,7 +173,7 @@ func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 			"PROGRAMDATA":               programData,
 			"OBJ2TILES_KTX":             filepath.Join(odxDir, "SuperBuild", "install", "bin", "ktx.dll"),
 			"ODM_3D_TILES_LEAF":         "32",
-			"ODM_3D_TILES_MAX_FINEST":   "6",
+			"ODM_3D_TILES_MAX_FINEST":   "8",
 			"ODM_3D_TILES_KTX2_THREADS": strconv.Itoa(ktx2Threads),
 		}
 	} else {
@@ -183,7 +183,7 @@ func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 			"TMPDIR":                    tmpDir,
 			"OBJ2TILES_KTX":             filepath.Join(odxDir, "SuperBuild", "install", "bin", "libktx.so"),
 			"ODM_3D_TILES_LEAF":         "32",
-			"ODM_3D_TILES_MAX_FINEST":   "6",
+			"ODM_3D_TILES_MAX_FINEST":   "8",
 			"ODM_3D_TILES_KTX2_THREADS": strconv.Itoa(ktx2Threads),
 		}
 	}
