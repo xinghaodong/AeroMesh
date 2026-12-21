@@ -43,18 +43,34 @@ const visibleGroups = computed(() => {
     .filter((g) => g.items.length > 0)
 })
 
+function applyFocusOption() {
+  if (props.focusOption) {
+    searchQuery.value = props.focusOption
+    modifiedOnly.value = false
+    expandedGroups.value = visibleGroups.value.map((g) => g.key)
+  } else {
+    searchQuery.value = ''
+  }
+}
+
 watch(
   () => props.show,
   async (open) => {
     if (open) {
+      applyFocusOption()
       await store.loadOptionsCatalog()
-      if (props.focusOption) {
-        searchQuery.value = props.focusOption
-        modifiedOnly.value = false
-        expandedGroups.value = groups.value.map((g) => g.key)
-      } else {
-        searchQuery.value = ''
+      if (props.show && props.focusOption) {
+        expandedGroups.value = visibleGroups.value.map((g) => g.key)
       }
+    }
+  }
+)
+
+watch(
+  () => props.focusOption,
+  () => {
+    if (props.show) {
+      applyFocusOption()
     }
   }
 )
@@ -64,6 +80,10 @@ watch(searchQuery, (q) => {
     expandedGroups.value = visibleGroups.value.map((g) => g.key)
   }
 })
+
+function groupRenderKey(g) {
+  return `${g.key}:${g.items.map((i) => i.name).join(',')}`
+}
 
 function findSpec(name) {
   return optionsList.value.find((o) => o.name === name) || null
@@ -214,12 +234,10 @@ function boolValue(item) {
       </div>
 
       <n-collapse v-else v-model:expanded-names="expandedGroups" class="am-opt-collapse">
-        <n-collapse-item v-for="g in visibleGroups" :key="g.key" :name="g.key" :title="`${g.label} (${g.items.length})`">
+        <n-collapse-item v-for="g in visibleGroups" :key="groupRenderKey(g)" :name="g.key" :title="`${g.label} (${g.items.length})`">
           <div class="am-group-card">
-            <template v-for="(item, idx) in g.items" :key="item.name">
-              <div v-if="idx > 0" class="am-divider"></div>
-              <div class="am-opt-row">
-                <div class="am-opt-info">
+            <div v-for="item in g.items" :key="item.name" class="am-opt-row">
+              <div class="am-opt-info">
                   <div class="am-row-compact">
                     <span v-if="isModified(item.name)" class="am-opt-mod-dot" title="已覆盖预设默认值"></span>
                     <span class="am-row-title">{{ item.label }}</span>
@@ -287,8 +305,7 @@ function boolValue(item) {
                     @update:value="(v) => setOptionValue(item.name, v)"
                   />
                 </div>
-              </div>
-            </template>
+            </div>
           </div>
         </n-collapse-item>
       </n-collapse>

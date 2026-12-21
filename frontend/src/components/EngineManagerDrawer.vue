@@ -252,15 +252,26 @@ async function handleCheckApp() {
               >
                 切换
               </button>
-              <button
+              <n-popconfirm
                 v-if="!v.isActive"
-                type="button"
-                class="am-pill-btn danger"
-                :disabled="store.updaterBusy"
-                @click="store.deleteEngineVersion(v.version)"
+                placement="top-end"
+                positive-text="确认清理"
+                negative-text="取消"
+                :positive-button-props="{ type: 'error', size: 'tiny' }"
+                :negative-button-props="{ size: 'tiny' }"
+                @positive-click="store.deleteEngineVersion(v.version)"
               >
-                清理
-              </button>
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="am-pill-btn danger"
+                    :disabled="store.updaterBusy"
+                  >
+                    清理
+                  </button>
+                </template>
+                确认删除引擎 {{ v.version }}（{{ formatMB(v.sizeBytes) }}）？该版本目录将从磁盘永久移除。
+              </n-popconfirm>
             </div>
           </div>
         </template>

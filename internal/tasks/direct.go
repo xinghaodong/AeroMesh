@@ -248,6 +248,12 @@ func (m *Manager) executeDirectJob(job directJob) {
 		return
 	}
 
+	if res, merr := MergeSubmodelTilesetsIfNeeded(taskDir); merr != nil {
+		writeLog(fmt.Sprintf("[AeroMesh][WARN] 合并分块 3D Tiles 失败：%v", merr))
+	} else if res != nil {
+		writeLog(fmt.Sprintf("[AeroMesh] 已自动合并 %d 个分块子模型的 3D Tiles（硬链接 %d / 拷贝 %d，共 %d 个根节点）", res.SubmodelCount, res.LinkedFiles, res.CopiedFiles, res.ChildCount))
+	}
+
 	m.mu.Lock()
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
 		cur.Status = StateCompleted

@@ -894,11 +894,22 @@ code,
 }
 
 .am-opt-row {
+  position: relative;
   padding: 10px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.am-opt-row + .am-opt-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 15px;
+  right: 0;
+  height: 1px;
+  background-color: var(--am-divider);
 }
 
 .am-opt-info {

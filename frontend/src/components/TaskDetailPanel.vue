@@ -232,23 +232,39 @@ onBeforeUnmount(() => {
 
         <span class="am-action-spacer"></span>
 
-        <button
+        <n-popconfirm
           v-if="['waiting', 'uploading', 'queued', 'running'].includes(store.selectedTask.status)"
-          type="button"
-          class="am-pill-btn danger"
-          @click="store.cancelTask(store.selectedTask.id)"
+          placement="top-end"
+          positive-text="确认取消"
+          negative-text="继续执行"
+          :positive-button-props="{ type: 'error', size: 'tiny' }"
+          :negative-button-props="{ size: 'tiny' }"
+          @positive-click="store.cancelTask(store.selectedTask.id)"
         >
-          取消任务
-        </button>
+          <template #trigger>
+            <button type="button" class="am-pill-btn danger">
+              取消任务
+            </button>
+          </template>
+          确认取消正在进行的任务「{{ store.selectedTask.name }}」？
+        </n-popconfirm>
 
-        <button
+        <n-popconfirm
           v-else
-          type="button"
-          class="am-pill-btn danger"
-          @click="store.removeTask(store.selectedTask.id)"
+          placement="top-end"
+          positive-text="确认移出"
+          negative-text="取消"
+          :positive-button-props="{ type: 'error', size: 'tiny' }"
+          :negative-button-props="{ size: 'tiny' }"
+          @positive-click="store.removeTask(store.selectedTask.id)"
         >
-          移出列表
-        </button>
+          <template #trigger>
+            <button type="button" class="am-pill-btn danger">
+              移出列表
+            </button>
+          </template>
+          确认将「{{ store.selectedTask.name }}」移出列表？不会删除磁盘上的成果文件。
+        </n-popconfirm>
       </div>
 
       <div class="am-section-title" style="margin-top: 18px">任务路径与产出清单</div>

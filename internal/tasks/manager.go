@@ -626,7 +626,11 @@ func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
 	}
 	tdir := filepath.Join(m.dataDir, dirName)
 	rec.OutputDir = tdir
-	rec.Has3DTiles = isFile(filepath.Join(tdir, "3d_tiles", "model", "tileset.json"))
+	rootTileset := filepath.Join(tdir, "3d_tiles", "model", "tileset.json")
+	if !isFile(rootTileset) && rec.Status == StateCompleted {
+		_, _ = MergeSubmodelTilesetsIfNeeded(tdir)
+	}
+	rec.Has3DTiles = isFile(rootTileset)
 	rec.HasDSM = isFile(filepath.Join(tdir, "odm_dem", "dsm.tif"))
 	rec.HasDTM = isFile(filepath.Join(tdir, "odm_dem", "dtm.tif"))
 	rec.HasOrthophoto = isFile(filepath.Join(tdir, "odm_orthophoto", "odm_orthophoto.tif"))

@@ -273,8 +273,17 @@ func (b *DirectODXBackend) RunTask(
 	}
 
 	if onProgress != nil {
+		// ODX's ODMMergeStage declares progress=100.0 even though odm_postprocess
+		// (Obj2Tiles + entwine) still runs afterwards. Hold reported progress at 99%
+		// until RunTask exits cleanly and explicitly reports 100%.
+		cappedProgress := func(pct float64) {
+			if pct > 99 {
+				pct = 99
+			}
+			onProgress(pct)
+		}
 		b.mu.Lock()
-		b.progressCBs[taskUUID] = onProgress
+		b.progressCBs[taskUUID] = cappedProgress
 		b.mu.Unlock()
 		defer func() {
 			b.mu.Lock()
