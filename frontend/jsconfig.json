@@ -11,6 +11,6 @@
       "@/*": ["src/*"]
     }
   },
-  "include": ["src/**/*.js", "src/**/*.vue", "src/**/*.d.ts", "wailsjs/**/*.js", "wailsjs/**/*.d.ts"],
+  "include": ["src/**/*.js", "src/**/*.vue", "src/**/*.d.ts", "bindings/**/*.js", "bindings/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

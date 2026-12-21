@@ -69,3 +69,13 @@ func TestBuildTaskNotificationContent(t *testing.T) {
 		t.Fatalf("expected truncated error body of 123 runes, got len=%d (%q)", len([]rune(failBody)), failBody)
 	}
 }
+
+func TestBuildQuitConfirmMessage(t *testing.T) {
+	if got := buildQuitConfirmMessage(0, 0, false); got != "确定要退出 AeroMesh 吗？" {
+		t.Fatalf("unexpected empty message: %q", got)
+	}
+	got := buildQuitConfirmMessage(2, 1, true)
+	if !strings.Contains(got, "2 个建模任务") || !strings.Contains(got, "1 个地形切片任务") || !strings.Contains(got, "1 个引擎下载/安装任务") {
+		t.Fatalf("unexpected active work message: %q", got)
+	}
+}

@@ -1,5 +1,4 @@
 bin
-build/bin
 *.syso
 .task
 frontend/dist

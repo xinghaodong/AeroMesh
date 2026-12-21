@@ -220,7 +220,7 @@ func (a *App) DeleteEngineVersion(version string) ([]engine.InstalledVersion, er
 
 // CheckAppUpdate performs a non-blocking read-only check against app-manifest.json.
 func (a *App) CheckAppUpdate(manifestURL string) updater.AppUpdateCheck {
-	return updater.FetchAppManifest(context.Background(), "0.1.0-dev", manifestURL)
+	return updater.FetchAppManifest(context.Background(), AppVersion, manifestURL)
 }
 
 // InstallVCRedist runs bundled vc_redist.x64.exe passively when System32 lacks required VC++/OpenMP DLLs.

@@ -55,12 +55,16 @@ func main() {
 		URL:              "/",
 	})
 
+	var trayHintShown atomic.Bool
 	mainWindow.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if quitting.Load() {
 			return
 		}
 		e.Cancel()
 		mainWindow.Hide()
+		if trayHintShown.CompareAndSwap(false, true) {
+			appService.notifyHiddenToTray()
+		}
 	})
 
 	tray := wailsApp.SystemTray.New()
@@ -79,7 +83,21 @@ func main() {
 	})
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 AeroMesh").OnClick(func(_ *application.Context) {
-		wailsApp.Quit()
+		taskCount, terrainCount, installing := appService.activeWorkSummary()
+		if taskCount == 0 && terrainCount == 0 && !installing {
+			wailsApp.Quit()
+			return
+		}
+		dlg := wailsApp.Dialog.Question().
+			SetTitle("确认退出 AeroMesh").
+			SetMessage(buildQuitConfirmMessage(taskCount, terrainCount, installing))
+		cancelBtn := dlg.AddButton("继续运行").SetAsCancel()
+		dlg.AddButton("停止并退出").OnClick(func() {
+			wailsApp.Quit()
+		})
+		dlg.SetDefaultButton(cancelBtn)
+		dlg.SetCancelButton(cancelBtn)
+		dlg.Show()
 	})
 	tray.SetMenu(trayMenu)
 

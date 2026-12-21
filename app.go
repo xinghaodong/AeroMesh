@@ -26,6 +26,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
+// AppVersion is injected at build time via -ldflags "-X main.AppVersion=<version>".
+var AppVersion = "0.1.0-dev"
+
 // AppOverview provides runtime paths, persisted config, hardware resource plan, engine status, and task queue.
 type AppOverview struct {
 	AppName        string              `json:"appName"`
@@ -214,6 +217,52 @@ func buildTaskNotificationContent(rec tasks.TaskRecord) (string, string) {
 	return fmt.Sprintf("建模失败：%s", rec.Name), errText
 }
 
+func (a *App) activeWorkSummary() (taskCount, terrainCount int, installing bool) {
+	for _, rec := range a.tasks.List() {
+		switch rec.Status {
+		case tasks.StateWaiting, tasks.StateUploading, tasks.StateQueued, tasks.StateRunning:
+			taskCount++
+		}
+	}
+	a.mu.Lock()
+	terrainCount = len(a.terrainCancels)
+	installing = a.installCancel != nil
+	a.mu.Unlock()
+	return taskCount, terrainCount, installing
+}
+
+func (a *App) notifyHiddenToTray() {
+	if a.notifier == nil {
+		return
+	}
+	opts := notifications.NotificationOptions{
+		ID:       "aeromesh-tray-hidden",
+		Title:    "AeroMesh 仍在后台运行",
+		Body:     "窗口已最小化到系统托盘，任务将在后台继续运行。点击托盘图标可重新打开。",
+		ThreadID: "aeromesh-tray",
+	}
+	go func() {
+		_ = a.notifier.SendNotification(opts)
+	}()
+}
+
+func buildQuitConfirmMessage(taskCount, terrainCount int, installing bool) string {
+	var parts []string
+	if taskCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个建模任务", taskCount))
+	}
+	if terrainCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个地形切片任务", terrainCount))
+	}
+	if installing {
+		parts = append(parts, "1 个引擎下载/安装任务")
+	}
+	if len(parts) == 0 {
+		return "确定要退出 AeroMesh 吗？"
+	}
+	return fmt.Sprintf("当前仍有 %s正在运行，退出将停止引擎并中断任务。\n确定要退出 AeroMesh 吗？", strings.Join(parts, "、"))
+}
+
 // ServiceStartup implements application.ServiceStartup.
 //
 //wails:ignore
@@ -260,7 +309,7 @@ func (a *App) GetOverview() AppOverview {
 
 	return AppOverview{
 		AppName:        "AeroMesh",
-		Version:        "0.1.0-dev",
+		Version:        AppVersion,
 		Config:         cfg,
 		Paths:          paths,
 		Plan:           config.ResolveResourcePlan(cfg, hw),

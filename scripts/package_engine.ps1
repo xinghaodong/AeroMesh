@@ -12,10 +12,18 @@ param(
     [string]$SourceRoot = 'D:\xuexi\go\stage05-verify\engine-portable',
     [string]$OutDir = 'D:\xuexi\go\aeromesh\dist-engine',
     [string]$Version = '3.8.7-aeromesh.2',
-    [string]$BaseUrl = 'https://github.com/xinghaodong/AeroMesh/releases/download/engine-3.8.7'
+    [string]$ReleaseTag = '',
+    [string]$BaseUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($ReleaseTag)) {
+    $ReleaseTag = "engine-$Version"
+}
+if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+    $BaseUrl = "https://github.com/xinghaodong/AeroMesh/releases/download/$ReleaseTag"
+}
 
 $sourceClean = [System.IO.Path]::GetFullPath($SourceRoot)
 
