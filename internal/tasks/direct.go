@@ -1,0 +1,335 @@
+// 文件说明：Direct ODX 任务调度器扩展（去 NodeODX 模式）。
+// 核心职责：
+// 1. 同盘照片优先使用 os.Link 硬链接零拷贝导入（1000 张 10GB 秒级完成、零双倍占盘），跨盘自动回退流式拷贝；
+// 2. 使用轻量 Go 并发槽位队列（maxParallel 运行时动态生效，改并发/线程无需重启引擎）；
+// 3. 每个任务独立绑定 Win32 Job Object，实时接收 127.0.0.1:6367 UDP 进度并持久化 task_output.txt。
+
+package tasks
+
+import (
+	"aeromesh/internal/engine"
+	"aeromesh/internal/nodeodx"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DirectRunner executes an ODX reconstruction directly without NodeODX.
+type DirectRunner interface {
+	RunTask(ctx context.Context, taskUUID, dataDir string, options []nodeodx.TaskOption, ktx2Threads int, onLog func(line string), onProgress func(pct float64)) error
+}
+
+type directJob struct {
+	taskID      string
+	nodeUUID    string
+	images      []string
+	options     []nodeodx.TaskOption
+	ktx2Threads int
+	runner      DirectRunner
+}
+
+// SetMaxParallel updates the direct ODX queue concurrency limit immediately without restarting.
+func (m *Manager) SetMaxParallel(n int) {
+	if n <= 0 {
+		n = 1
+	}
+	m.mu.Lock()
+	m.maxParallel = n
+	m.mu.Unlock()
+	m.dispatchDirectLocked()
+}
+
+// EnqueueDirect validates options, hardlinks/copies photos into DataDir/<uuid>/images, and runs ODX directly.
+func (m *Manager) EnqueueDirect(
+	runner DirectRunner,
+	name, photoDir, preset string,
+	images []string,
+	maxConc, ktx2Threads int,
+	customOptions map[string]any,
+	schema []OptionSchemaItem,
+) (TaskRecord, error) {
+	if runner == nil {
+		return TaskRecord{}, errors.New("ODX 引擎尚未就绪，请先启动引擎")
+	}
+	if len(images) == 0 {
+		return TaskRecord{}, errors.New("未找到有效航拍图片")
+	}
+	cleanPhoto := filepath.Clean(photoDir)
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = filepath.Base(cleanPhoto)
+	}
+	normPreset := NormalizePreset(preset)
+	if maxConc <= 0 {
+		maxConc = 8
+	}
+
+	resolvedOpts, cleanCustom, err := ValidateAndMergeOptions(normPreset, maxConc, customOptions, schema)
+	if err != nil {
+		return TaskRecord{}, err
+	}
+
+	id := newShortID()
+	nodeUUID := newUUIDv4()
+	taskDir := filepath.Join(m.dataDir, nodeUUID)
+	rec := TaskRecord{
+		ID:            id,
+		NodeUUID:      nodeUUID,
+		Name:          cleanName,
+		PhotoDir:      cleanPhoto,
+		Preset:        normPreset,
+		Status:        StateWaiting,
+		UploadTotal:   len(images),
+		ImagesCount:   len(images),
+		CreatedAt:     time.Now().UnixMilli(),
+		OutputDir:     taskDir,
+		CustomOptions: cleanCustom,
+	}
+
+	m.mu.Lock()
+	m.tasks[id] = &rec
+	m.logs[id] = engine.NewRingLog(1000)
+	m.directQueue = append(m.directQueue, directJob{
+		taskID:      id,
+		nodeUUID:    nodeUUID,
+		images:      images,
+		options:     resolvedOpts,
+		ktx2Threads: ktx2Threads,
+		runner:      runner,
+	})
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	if len(cleanCustom) > 0 {
+		m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s，自定义参数 %d 项，线程=%d）", cleanName, len(images), normPreset, len(cleanCustom), maxConc))
+	} else {
+		m.appendLog(id, fmt.Sprintf("[AeroMesh] 任务已入队：%s（%d 张照片，方案=%s，线程=%d）", cleanName, len(images), normPreset, maxConc))
+	}
+	m.notifyChange()
+	m.dispatchDirectLocked()
+	return rec, nil
+}
+
+func (m *Manager) dispatchDirectLocked() {
+	m.mu.Lock()
+	limit := m.maxParallel
+	if limit <= 0 {
+		limit = 1
+	}
+	var toStart []directJob
+	for m.directRunning < limit && len(m.directQueue) > 0 {
+		job := m.directQueue[0]
+		m.directQueue = m.directQueue[1:]
+
+		rec, ok := m.tasks[job.taskID]
+		if !ok || rec.Status == StateCanceled {
+			continue
+		}
+		m.directRunning++
+		toStart = append(toStart, job)
+	}
+	m.mu.Unlock()
+
+	for _, job := range toStart {
+		go m.executeDirectJob(job)
+	}
+}
+
+func (m *Manager) executeDirectJob(job directJob) {
+	defer func() {
+		m.mu.Lock()
+		if m.directRunning > 0 {
+			m.directRunning--
+		}
+		delete(m.cancels, job.taskID)
+		m.mu.Unlock()
+		m.dispatchDirectLocked()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m.mu.Lock()
+	rec, ok := m.tasks[job.taskID]
+	if !ok || rec.Status == StateCanceled {
+		m.mu.Unlock()
+		return
+	}
+	m.cancels[job.taskID] = cancel
+	rec.Status = StateUploading
+	_ = m.saveLocked()
+	taskDir := filepath.Join(m.dataDir, job.nodeUUID)
+	m.mu.Unlock()
+	m.notifyChange()
+
+	imagesDir := filepath.Join(taskDir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		m.finishDirectFailure(job.taskID, err)
+		return
+	}
+
+	var logMu sync.Mutex
+	logFile, _ := os.OpenFile(filepath.Join(taskDir, "task_output.txt"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if logFile != nil {
+		defer logFile.Close()
+	}
+	writeLog := func(line string) {
+		if logFile != nil {
+			logMu.Lock()
+			_, _ = logFile.WriteString(line + "\n")
+			logMu.Unlock()
+		}
+		m.appendLog(job.taskID, line)
+	}
+
+	linked, copied, err := prepareTaskImages(ctx, imagesDir, job.images, func(done, total int) {
+		m.mu.Lock()
+		if cur, exists := m.tasks[job.taskID]; exists {
+			cur.UploadDone = done
+			cur.UploadTotal = total
+		}
+		m.mu.Unlock()
+		m.notifyChange()
+	})
+	if err != nil {
+		m.finishDirectFailure(job.taskID, err)
+		return
+	}
+	if linked > 0 && copied == 0 {
+		writeLog(fmt.Sprintf("[AeroMesh] 照片已零拷贝就绪：%d 张（硬链接，不占额外磁盘）", linked))
+	} else {
+		writeLog(fmt.Sprintf("[AeroMesh] 照片已就绪：硬链接 %d 张，跨盘拷贝 %d 张", linked, copied))
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
+		cur.Status = StateRunning
+		cur.UploadDone = len(job.images)
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	m.notifyChange()
+
+	writeLog(fmt.Sprintf("[AeroMesh] 直连启动 ODX 重建引擎 (UUID=%s)...", job.nodeUUID))
+
+	var lastNotify time.Time
+	var pctMu sync.Mutex
+	onProgress := func(pct float64) {
+		pctMu.Lock()
+		now := time.Now()
+		shouldEmit := pct >= 100 || now.Sub(lastNotify) >= 250*time.Millisecond
+		if shouldEmit {
+			lastNotify = now
+		}
+		pctMu.Unlock()
+
+		m.mu.Lock()
+		if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning {
+			if pct > cur.Progress {
+				cur.Progress = pct
+			}
+		}
+		m.mu.Unlock()
+		if shouldEmit {
+			m.notifyChange()
+		}
+	}
+
+	runErr := job.runner.RunTask(ctx, job.nodeUUID, m.dataDir, job.options, job.ktx2Threads, writeLog, onProgress)
+	if runErr != nil {
+		m.finishDirectFailure(job.taskID, runErr)
+		return
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
+		cur.Status = StateCompleted
+		cur.Progress = 100
+		cur.FinishedAt = time.Now().UnixMilli()
+		m.refreshArtifactsLocked(cur)
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	writeLog("[AeroMesh] 三维重建已完成")
+	m.notifyChange()
+}
+
+func (m *Manager) finishDirectFailure(taskID string, err error) {
+	m.mu.Lock()
+	cur, exists := m.tasks[taskID]
+	if exists && cur.Status != StateCanceled {
+		if errors.Is(err, context.Canceled) {
+			cur.Status = StateCanceled
+		} else {
+			cur.Status = StateFailed
+			cur.Error = err.Error()
+		}
+		cur.FinishedAt = time.Now().UnixMilli()
+		m.refreshArtifactsLocked(cur)
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	if !errors.Is(err, context.Canceled) {
+		m.appendLog(taskID, "[ERROR] "+err.Error())
+	}
+	m.notifyChange()
+}
+
+func prepareTaskImages(ctx context.Context, imagesDir string, images []string, onProgress func(done, total int)) (linked, copied int, err error) {
+	total := len(images)
+	for i, src := range images {
+		if err := ctx.Err(); err != nil {
+			return linked, copied, err
+		}
+		dst := filepath.Join(imagesDir, filepath.Base(src))
+		if _, statErr := os.Stat(dst); statErr == nil {
+			linked++
+		} else if lerr := os.Link(src, dst); lerr == nil {
+			linked++
+		} else {
+			if cerr := copySingleFile(src, dst); cerr != nil {
+				return linked, copied, fmt.Errorf("导入照片 %s 失败: %w", filepath.Base(src), cerr)
+			}
+			copied++
+		}
+		if onProgress != nil && ((i+1)%20 == 0 || i+1 == total) {
+			onProgress(i+1, total)
+		}
+	}
+	return linked, copied, nil
+}
+
+func copySingleFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func newUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}

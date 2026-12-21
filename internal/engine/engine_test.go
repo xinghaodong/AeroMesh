@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"aeromesh/internal/nodeodx"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,10 +46,16 @@ func TestRelocateODXVenvAndCleanEnv(t *testing.T) {
 		t.Fatalf("BuildCleanEnv failed: %v", err)
 	}
 	joined := strings.Join(env, "\n")
-	for _, forbidden := range []string{"PYTHONPATH=", "GDAL_DATA=", "PROJ_LIB="} {
+	for _, forbidden := range []string{"PYTHONPATH=", "/bad/gdal", "/bad/proj", "/should/not/leak"} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("clean env leaked %s:\n%s", forbidden, joined)
 		}
+	}
+	if !strings.Contains(joined, "GDAL_DATA="+filepath.Join(odxDir, "venv", "Lib", "site-packages", "osgeo", "data", "gdal")) {
+		t.Fatalf("expected portable GDAL_DATA pointing inside odxDir:\n%s", joined)
+	}
+	if !strings.Contains(joined, "PROJ_LIB="+filepath.Join(odxDir, "venv", "Lib", "site-packages", "rasterio", "proj_data")) {
+		t.Fatalf("expected portable PROJ_LIB pointing inside odxDir:\n%s", joined)
 	}
 	if !strings.Contains(joined, "ODM_3D_TILES_KTX2_THREADS=12") {
 		t.Fatalf("missing ktx2 threads override in clean env")
@@ -121,12 +128,11 @@ func TestValidateAndDiscoverPortableEngineRoot(t *testing.T) {
 	verDir := filepath.Join(enginesDir, "v3.8.7-win64")
 
 	files := []string{
-		filepath.Join(verDir, "odx", "win32env.bat"),
 		filepath.Join(verDir, "odx", "run.py"),
+		filepath.Join(verDir, "odx", "venv", "Scripts", "python.exe"),
 		filepath.Join(verDir, "odx", "SuperBuild", "install", "bin", "PoissonRecon.exe"),
 		filepath.Join(verDir, "odx", "SuperBuild", "install", "bin", "Obj2Tiles.exe"),
 		filepath.Join(verDir, "odx", "SuperBuild", "install", "bin", "ktx.dll"),
-		filepath.Join(verDir, "nodeodx", "nodeodx.exe"),
 	}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
@@ -155,5 +161,28 @@ func TestValidateAndDiscoverPortableEngineRoot(t *testing.T) {
 	}
 	if got := DiscoverEngineRoot(enginesDir, ""); got != olderDir {
 		t.Fatalf("expected active.json Current=%s, got %s", olderDir, got)
+	}
+}
+
+func TestBuildODXCLIArgsAndDirectProgress(t *testing.T) {
+	args := BuildODXCLIArgs([]nodeodx.TaskOption{
+		{Name: "3d-tiles", Value: true},
+		{Name: "skip-report", Value: false},
+		{Name: "split", Value: 250},
+		{Name: "crop", Value: 2.5},
+		{Name: "feature-quality", Value: "high"},
+		{Name: "boundary", Value: "   "},
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--3d-tiles", "--split 250", "--crop 2.5", "--feature-quality high"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in CLI args %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "skip-report") || strings.Contains(joined, "boundary") {
+		t.Fatalf("unexpected false/empty flags in %q", joined)
+	}
+	if p := estimateStageProgress("INFO: Running odm_meshing stage"); p != 60 {
+		t.Fatalf("expected stage progress 60, got %v", p)
 	}
 }

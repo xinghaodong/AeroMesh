@@ -42,6 +42,8 @@ func (s *supervisedProcess) Stop() error {
 	return nil
 }
 
+func hideCmdWindow(_ *exec.Cmd) {}
+
 // BindWorkspaceJunctions links nodeodx/data and nodeodx/tmp to WorkDir via symlinks on Unix.
 func BindWorkspaceJunctions(nodeodxDir, dataDir, tmpDir string) error {
 	pairs := []struct {

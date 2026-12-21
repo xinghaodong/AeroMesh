@@ -11,9 +11,10 @@
 param(
     [string]$SourceRoot = 'D:\xuexi\go\stage05-verify\engine-portable',
     [string]$OutDir = 'D:\xuexi\go\aeromesh\dist-engine',
-    [string]$Version = '3.8.7-aeromesh.2',
+    [string]$Version = '3.8.7-aeromesh.3',
     [string]$ReleaseTag = '',
-    [string]$BaseUrl = ''
+    [string]$BaseUrl = '',
+    [switch]$IncludeNodeODX
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,8 +35,6 @@ Write-Output "=== Pre-package Self-Check ($sourceClean) ==="
 
 $requiredFiles = @(
     @{ Label = 'ODX entry (run.py)';       RelPath = 'odx\run.py' },
-    @{ Label = 'NodeODX executable';       RelPath = 'nodeodx\nodeodx.exe' },
-    @{ Label = '7z archiver';              RelPath = 'nodeodx\apps\7z\7z.exe' },
     @{ Label = 'Patch: ogctiles.py';       RelPath = 'odx\modules\ogctiles.py' },
     @{ Label = 'Patch: config.py';         RelPath = 'odx\modules\config.py' },
     @{ Label = 'Patch: mesh.py';           RelPath = 'odx\modules\mesh.py' },
@@ -45,6 +44,9 @@ $requiredFiles = @(
     @{ Label = 'Native libktx (ktx.dll)';  RelPath = 'odx\SuperBuild\install\bin\ktx.dll' },
     @{ Label = 'Engine venv Python';       RelPath = 'odx\venv\Scripts\python.exe' }
 )
+if ($IncludeNodeODX) {
+    $requiredFiles += @{ Label = 'NodeODX executable'; RelPath = 'nodeodx\nodeodx.exe' }
+}
 
 foreach ($item in $requiredFiles) {
     $fullPath = Join-Path $sourceClean $item.RelPath
@@ -85,7 +87,13 @@ Write-Output "=== All Self-Checks Passed ==="
 # ==============================================================================
 # 2. Pack Archive and Generate Manifest
 # ==============================================================================
-$sevenZ = Join-Path $sourceClean 'nodeodx\apps\7z\7z.exe'
+$sevenZCandidates = @(
+    (Get-Command 7z.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+    'C:\Program Files\7-Zip\7z.exe',
+    (Join-Path $sourceClean 'nodeodx\apps\7z\7z.exe')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+$sevenZ = $sevenZCandidates | Select-Object -First 1
+if (-not $sevenZ) { throw "7z.exe not found (install 7-Zip or keep nodeodx/apps/7z/7z.exe)" }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $zipName = "aeromesh-engine-windows-amd64-$Version.zip"
 $zipPath = Join-Path $OutDir $zipName
@@ -93,7 +101,10 @@ $manifestPath = Join-Path $OutDir 'engine-manifest.json'
 
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
-$packTargets = @('odx', 'nodeodx', 'redist')
+$packTargets = @('odx', 'redist')
+if ($IncludeNodeODX) {
+    $packTargets += 'nodeodx'
+}
 if (Test-Path (Join-Path $sourceClean 'THIRD_PARTY_NOTICES.md')) {
     $packTargets += 'THIRD_PARTY_NOTICES.md'
 }
@@ -102,7 +113,9 @@ Write-Output "Calculating trimmed unpacked size..."
 $unpackedBytes = (
     Get-ChildItem $sourceClean -Recurse -File |
     Where-Object {
+        ($IncludeNodeODX -or $_.FullName -notmatch '\\nodeodx(\\|$)') -and
         $_.FullName -notmatch '\\nodeodx\\(data|tmp|tests)(\\|$)' -and
+        $_.FullName -notmatch '\\nodeodx\\NodeODX\.log$' -and
         $_.FullName -notmatch '\\__pycache__(\\|$)' -and
         $_.Name -ne 'engine.json'
     } |
@@ -139,7 +152,7 @@ $manifest = [ordered]@{
     urls          = @(
         "$($BaseUrl.TrimEnd('/'))/$zipName"
     )
-    notes         = 'ODX v3.8.7 + NodeODX v2.4.1 + Obj2Tiles v1.12.0 (CETCompat=false, libktx) + ODM PoissonRecon + KTX2/Split patches + pymartini/quantized-mesh-encoder'
+    notes         = 'Direct ODX v3.8.7 (no NodeODX) + Obj2Tiles v1.12.0 (CETCompat=false, libktx, 8-layer octree) + ODM PoissonRecon + KTX2/Split patches + pymartini/quantized-mesh-encoder'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

@@ -93,6 +93,13 @@ func (s *supervisedProcess) Stop() error {
 	return nil
 }
 
+func hideCmdWindow(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+}
+
 // BindWorkspaceJunctions links nodeodx/data and nodeodx/tmp to WorkDir via NTFS junctions without admin rights.
 func BindWorkspaceJunctions(nodeodxDir, dataDir, tmpDir string) error {
 	pairs := []struct {

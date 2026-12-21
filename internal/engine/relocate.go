@@ -17,7 +17,8 @@ import (
 	"strings"
 )
 
-// ValidatePortableEngineRoot verifies that root contains both odx/ and nodeodx/ runtimes.
+// ValidatePortableEngineRoot verifies that root contains a valid odx/ runtime.
+// nodeodx/ is optional so both legacy packages (with nodeodx/) and slim v0.2.0+ packages work seamlessly.
 func ValidatePortableEngineRoot(root string) (odxDir string, nodeodxDir string, err error) {
 	clean := filepath.Clean(strings.TrimSpace(root))
 	if clean == "" || clean == "." {
@@ -25,22 +26,23 @@ func ValidatePortableEngineRoot(root string) (odxDir string, nodeodxDir string, 
 	}
 
 	odxDir = filepath.Join(clean, "odx")
-	nodeodxDir = filepath.Join(clean, "nodeodx")
+	candidateNode := filepath.Join(clean, "nodeodx")
+	if info, serr := os.Stat(candidateNode); serr == nil && info.IsDir() {
+		nodeodxDir = candidateNode
+	}
 
 	var required []string
 	if runtime.GOOS == "windows" {
 		required = []string{
-			filepath.Join(odxDir, "win32env.bat"),
 			filepath.Join(odxDir, "run.py"),
+			filepath.Join(odxDir, "venv", "Scripts", "python.exe"),
 			filepath.Join(odxDir, "SuperBuild", "install", "bin", "PoissonRecon.exe"),
 			filepath.Join(odxDir, "SuperBuild", "install", "bin", "Obj2Tiles.exe"),
 			filepath.Join(odxDir, "SuperBuild", "install", "bin", "ktx.dll"),
-			filepath.Join(nodeodxDir, "nodeodx.exe"),
 		}
 	} else {
 		required = []string{
 			filepath.Join(odxDir, "run.py"),
-			filepath.Join(nodeodxDir, "package.json"),
 		}
 	}
 
@@ -122,17 +124,25 @@ func RelocateODXVenv(odxDir string) error {
 
 // BuildCleanEnv constructs an isolated OS environment blocking host Python/GDAL/PROJ contamination.
 func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
+	return BuildODXEnv(odxDir, workDir, ktx2Threads)
+}
+
+// BuildODXEnv constructs the complete runtime environment needed to run odx/run.py directly
+// without cmd.exe or win32env.bat, isolating TEMP/APPDATA/PROGRAMDATA into workDir.
+func BuildODXEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 	if ktx2Threads <= 0 {
 		ktx2Threads = 12
 	}
+	cleanODX := filepath.Clean(odxDir)
 	cleanWork := filepath.Clean(workDir)
 	tmpDir := filepath.Join(cleanWork, "tmp")
 	rtDir := filepath.Join(cleanWork, ".runtime")
 	localAppData := filepath.Join(rtDir, "localappdata")
 	appData := filepath.Join(rtDir, "appdata")
 	programData := filepath.Join(rtDir, "programdata")
+	pycacheDir := filepath.Join(programData, "ODM", "pycache")
 
-	for _, d := range []string{tmpDir, localAppData, appData, programData} {
+	for _, d := range []string{tmpDir, localAppData, appData, programData, pycacheDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
@@ -150,7 +160,15 @@ func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 			sysRoot = `C:\Windows`
 		}
 		sys32 := filepath.Join(sysRoot, "system32")
+		venvDir := filepath.Join(cleanODX, "venv")
+		sbBin := filepath.Join(cleanODX, "SuperBuild", "install", "bin")
+		osfmBin := filepath.Join(sbBin, "opensfm", "bin")
+		gdalBase := filepath.Join(venvDir, "Lib", "site-packages", "osgeo")
 		pathVal := strings.Join([]string{
+			filepath.Join(venvDir, "Scripts"),
+			gdalBase,
+			sbBin,
+			osfmBin,
 			sys32,
 			sysRoot,
 			filepath.Join(sys32, "Wbem"),
@@ -171,17 +189,31 @@ func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 			"LOCALAPPDATA":              localAppData,
 			"APPDATA":                   appData,
 			"PROGRAMDATA":               programData,
-			"OBJ2TILES_KTX":             filepath.Join(odxDir, "SuperBuild", "install", "bin", "ktx.dll"),
+			"ODMBASE":                   cleanODX + string(filepath.Separator),
+			"GDALBASE":                  gdalBase,
+			"GDAL_DATA":                 filepath.Join(gdalBase, "data", "gdal"),
+			"GDAL_DRIVER_PATH":          filepath.Join(gdalBase, "gdalplugins"),
+			"OSFMBASE":                  osfmBin,
+			"SBBIN":                     sbBin,
+			"PDAL_DRIVER_PATH":          sbBin,
+			"PROJ_LIB":                  filepath.Join(venvDir, "Lib", "site-packages", "rasterio", "proj_data"),
+			"VIRTUAL_ENV":               venvDir,
+			"PYENVCFG":                  filepath.Join(venvDir, "pyvenv.cfg"),
+			"PYTHONPYCACHEPREFIX":       pycacheDir,
+			"PYTHONUTF8":                "1",
+			"OBJ2TILES_KTX":             filepath.Join(sbBin, "ktx.dll"),
 			"ODM_3D_TILES_LEAF":         "32",
 			"ODM_3D_TILES_MAX_FINEST":   "8",
 			"ODM_3D_TILES_KTX2_THREADS": strconv.Itoa(ktx2Threads),
 		}
 	} else {
+		sbBin := filepath.Join(cleanODX, "SuperBuild", "install", "bin")
 		envMap = map[string]string{
-			"PATH":                      "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"PATH":                      sbBin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 			"HOME":                      rtDir,
 			"TMPDIR":                    tmpDir,
-			"OBJ2TILES_KTX":             filepath.Join(odxDir, "SuperBuild", "install", "bin", "libktx.so"),
+			"PYTHONUTF8":                "1",
+			"OBJ2TILES_KTX":             filepath.Join(sbBin, "libktx.so"),
 			"ODM_3D_TILES_LEAF":         "32",
 			"ODM_3D_TILES_MAX_FINEST":   "8",
 			"ODM_3D_TILES_KTX2_THREADS": strconv.Itoa(ktx2Threads),

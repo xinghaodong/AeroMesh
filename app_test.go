@@ -2,6 +2,7 @@ package main
 
 import (
 	"aeromesh/internal/tasks"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,16 @@ func TestBuildQuitConfirmMessage(t *testing.T) {
 	got := buildQuitConfirmMessage(2, 1, true)
 	if !strings.Contains(got, "2 个建模任务") || !strings.Contains(got, "1 个地形切片任务") || !strings.Contains(got, "1 个引擎下载/安装任务") {
 		t.Fatalf("unexpected active work message: %q", got)
+	}
+}
+
+func TestNotificationThreadID(t *testing.T) {
+	got := notificationThreadID("aeromesh-tasks")
+	if runtime.GOOS == "windows" {
+		if got != "" {
+			t.Fatalf("expected empty ThreadID on windows to avoid malformed Wails toast header, got %q", got)
+		}
+	} else if got != "aeromesh-tasks" {
+		t.Fatalf("expected ThreadID to be preserved on %s, got %q", runtime.GOOS, got)
 	}
 }

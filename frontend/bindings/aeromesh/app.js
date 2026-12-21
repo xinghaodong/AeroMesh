@@ -116,7 +116,7 @@ export function EnqueueTask(taskName, photoDir, preset) {
 }
 
 /**
- * EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and appends a new task into the queue.
+ * EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and executes ODX directly.
  * @param {string} taskName
  * @param {string} photoDir
  * @param {string} preset
@@ -161,7 +161,7 @@ export function GetEngineVersions() {
 }
 
 /**
- * GetOptionsCatalog fetches live NodeODX /options when running, falling back to built-in specs otherwise.
+ * GetOptionsCatalog extracts live ODX config.py options when running, falling back to built-in specs otherwise.
  * @returns {$CancellablePromise<tasks$0.OptionsCatalogResponse>}
  */
 export function GetOptionsCatalog() {

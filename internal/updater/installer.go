@@ -258,10 +258,12 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	if err := engine.RelocateODXVenv(odxDir); err != nil {
 		return InstallResult{}, fmt.Errorf("路径重定位失败: %w", err)
 	}
-	// NodeODX 启动清理与 --powercycle 探活会扫描 nodeodx/data 和 tmp，发行包刻意剔除了这两目录，安装时补建空目录。
-	for _, sub := range []string{"data", "tmp"} {
-		if merr := os.MkdirAll(filepath.Join(nodeodxDir, sub), 0o755); merr != nil {
-			return InstallResult{}, fmt.Errorf("初始化运行时目录失败: %w", merr)
+	// Legacy packages that still include nodeodx/ expect data/ and tmp/ directories to exist.
+	if info, serr := os.Stat(nodeodxDir); serr == nil && info.IsDir() {
+		for _, sub := range []string{"data", "tmp"} {
+			if merr := os.MkdirAll(filepath.Join(nodeodxDir, sub), 0o755); merr != nil {
+				return InstallResult{}, fmt.Errorf("初始化运行时目录失败: %w", merr)
+			}
 		}
 	}
 
@@ -279,7 +281,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 
 	if !opts.SkipHealthProbe {
 		emit("probing", "正在进行引擎健康探活...", 100)
-		if perr := probeNodeODXPowercycle(ctx, odxDir, nodeodxDir); perr != nil {
+		if perr := probeODXRuntime(ctx, odxDir, finalDir); perr != nil {
 			engine.DetachWorkspaceJunctions(nodeodxDir)
 			_ = os.RemoveAll(finalDir)
 			return InstallResult{}, fmt.Errorf("引擎启动探活失败，已保留原版本: %w", perr)
@@ -309,22 +311,34 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	}, nil
 }
 
-func probeNodeODXPowercycle(ctx context.Context, odxDir, nodeodxDir string) error {
+func probeODXRuntime(ctx context.Context, odxDir, tempRoot string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	exe := filepath.Join(nodeodxDir, "nodeodx.exe")
-	if runtime.GOOS != "windows" {
-		exe = filepath.Join(nodeodxDir, "nodeodx")
+	// Check Obj2Tiles --help on Windows first so CETCompat crashes fail immediately on install.
+	if runtime.GOOS == "windows" {
+		objExe := filepath.Join(odxDir, "SuperBuild", "install", "bin", "Obj2Tiles.exe")
+		objCmd := exec.CommandContext(probeCtx, objExe, "--help")
+		objCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if out, err := objCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("Obj2Tiles 探活失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
-	cmd := exec.CommandContext(probeCtx, exe, "--odx_path", odxDir, "-p", "0", "--powercycle")
-	cmd.Dir = nodeodxDir
+
+	pyExe := engine.ResolveODXPython(odxDir)
+	env, err := engine.BuildODXEnv(odxDir, filepath.Join(tempRoot, ".probe-tmp"), 0)
+	defer os.RemoveAll(filepath.Join(tempRoot, ".probe-tmp"))
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(probeCtx, pyExe, "-X", "utf8", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import modules.config; print('ok')", odxDir)
+	cmd.Env = env
 	if runtime.GOOS == "windows" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("ODX Python 运行时探活失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

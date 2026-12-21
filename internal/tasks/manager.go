@@ -81,28 +81,32 @@ type uploadJob struct {
 	cancelChan chan struct{}
 }
 
-// Manager coordinates multi-task queuing, serial streaming uploads, NodeODX polling, and persistence.
+// Manager coordinates multi-task queuing, zero-copy direct ODX execution, legacy NodeODX polling, and persistence.
 type Manager struct {
-	mu       sync.RWMutex
-	workDir  string
-	dataDir  string
-	tasks    map[string]*TaskRecord
-	logs     map[string]*engine.RingLog
-	cancels  map[string]context.CancelFunc
-	uploadCh chan uploadJob
-	sink     EventSink
+	mu            sync.RWMutex
+	workDir       string
+	dataDir       string
+	tasks         map[string]*TaskRecord
+	logs          map[string]*engine.RingLog
+	cancels       map[string]context.CancelFunc
+	uploadCh      chan uploadJob
+	directQueue   []directJob
+	directRunning int
+	maxParallel   int
+	sink          EventSink
 }
 
 // NewManager initializes a Manager anchored to workDir and starts its upload queue worker.
 func NewManager(workDir string, sink EventSink) *Manager {
 	m := &Manager{
-		workDir:  filepath.Clean(workDir),
-		dataDir:  filepath.Join(filepath.Clean(workDir), "data"),
-		tasks:    make(map[string]*TaskRecord),
-		logs:     make(map[string]*engine.RingLog),
-		cancels:  make(map[string]context.CancelFunc),
-		uploadCh: make(chan uploadJob, 128),
-		sink:     sink,
+		workDir:     filepath.Clean(workDir),
+		dataDir:     filepath.Join(filepath.Clean(workDir), "data"),
+		tasks:       make(map[string]*TaskRecord),
+		logs:        make(map[string]*engine.RingLog),
+		cancels:     make(map[string]context.CancelFunc),
+		uploadCh:    make(chan uploadJob, 128),
+		maxParallel: 1,
+		sink:        sink,
 	}
 	_ = m.Reload(workDir)
 	go m.uploadWorker()
@@ -288,10 +292,20 @@ func (m *Manager) Cancel(taskID string, client *nodeodx.Client) error {
 	nodeUUID := rec.NodeUUID
 	status := rec.Status
 	cancelFn := m.cancels[taskID]
-	if status == StateWaiting || status == StateUploading {
-		rec.Status = StateCanceled
-		rec.FinishedAt = time.Now().UnixMilli()
-		_ = m.saveLocked()
+	if status == StateWaiting || status == StateUploading || status == StateQueued || status == StateRunning {
+		// Remove from directQueue if not yet started.
+		filtered := m.directQueue[:0]
+		for _, j := range m.directQueue {
+			if j.taskID != taskID {
+				filtered = append(filtered, j)
+			}
+		}
+		m.directQueue = filtered
+		if status == StateWaiting || status == StateUploading || cancelFn != nil {
+			rec.Status = StateCanceled
+			rec.FinishedAt = time.Now().UnixMilli()
+			_ = m.saveLocked()
+		}
 	}
 	m.mu.Unlock()
 

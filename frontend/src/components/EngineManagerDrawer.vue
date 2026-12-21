@@ -30,6 +30,7 @@ const isSameBuildInstalled = computed(() => {
 })
 
 const onlineDownloadInProgress = computed(() => store.updaterBusy && store.updaterMode === 'online')
+const offlineImportInProgress = computed(() => store.updaterBusy && store.updaterMode === 'offline')
 
 watch(
   () => store.showEngineManager,
@@ -158,7 +159,7 @@ async function handleCheckApp() {
           </div>
         </div>
 
-        <div v-if="store.updaterBusy && store.updaterProgress" style="margin-top: 10px">
+        <div v-if="onlineDownloadInProgress && store.updaterProgress" style="margin-top: 10px">
           <div class="am-between am-small am-secondary">
             <span>{{ store.updaterProgress.message || store.updaterProgress.phase }}</span>
             <span v-if="store.updaterProgress.total > 0">
@@ -190,8 +191,26 @@ async function handleCheckApp() {
             :disabled="!offlineZipPath || store.updaterBusy"
             @click="handleImportZip"
           >
-            {{ store.updaterBusy && store.updaterMode === 'offline' ? '导入中...' : '离线导入' }}
+            {{ offlineImportInProgress ? '导入中...' : '离线导入' }}
           </button>
+        </div>
+        <div v-if="offlineImportInProgress && store.updaterProgress" style="margin-top: 10px">
+          <div class="am-between am-small am-secondary">
+            <span>{{ store.updaterProgress.message || store.updaterProgress.phase }}</span>
+            <span v-if="store.updaterProgress.total > 0">
+              {{ formatMB(store.updaterProgress.downloaded) }} / {{ formatMB(store.updaterProgress.total) }}
+              <template v-if="store.updaterProgress.speedMBps > 0">
+                ({{ store.updaterProgress.speedMBps.toFixed(1) }} MB/s)
+              </template>
+            </span>
+          </div>
+          <n-progress
+            type="line"
+            :show-indicator="false"
+            :height="6"
+            :percentage="Math.round(store.updaterProgress.percent || 0)"
+            style="margin-top: 6px"
+          />
         </div>
       </div>
 

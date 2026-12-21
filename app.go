@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ type App struct {
 	cfg           config.AppConfig
 	paths         config.Paths
 	hw            config.HardwareProfile
-	backend       engine.Backend
+	backend       *engine.DirectODXBackend
 	viewer         *viewer.Server
 	tasks          *tasks.Manager
 	installCancel  context.CancelFunc
@@ -121,7 +122,7 @@ func NewApp(embeddedAssets embed.FS) *App {
 		cfg:            cfg,
 		paths:          paths,
 		hw:             config.DetectHardware(),
-		backend:        engine.NewPortableBackend(),
+		backend:        engine.NewDirectODXBackend(),
 		viewer:         viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
 		terrainCancels: make(map[string]context.CancelFunc),
 	}
@@ -130,6 +131,8 @@ func NewApp(embeddedAssets embed.FS) *App {
 		lastStatus: make(map[string]tasks.TaskState),
 	}
 	a.tasks = tasks.NewManager(paths.WorkDir, sink)
+	initPlan := config.ResolveResourcePlan(cfg, a.hw)
+	a.tasks.SetMaxParallel(initPlan.EffectiveParallelQueue)
 	for _, rec := range a.tasks.List() {
 		sink.lastStatus[rec.ID] = rec.Status
 	}
@@ -166,6 +169,16 @@ func (a *App) handleNotificationResponse(result notifications.NotificationResult
 	}
 }
 
+func notificationThreadID(id string) string {
+	// Wails v3.1.0 emits <header id="..." title="..."></header> without the
+	// required `arguments` attribute on Windows, causing Windows 11 to reject
+	// the toast layout and show a generic "New notification" fallback.
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return id
+}
+
 func (a *App) notifyTaskFinished(rec tasks.TaskRecord) {
 	if a.notifier == nil {
 		return
@@ -175,7 +188,7 @@ func (a *App) notifyTaskFinished(rec tasks.TaskRecord) {
 		ID:       fmt.Sprintf("aeromesh-task-%s-%s", rec.ID, rec.Status),
 		Title:    title,
 		Body:     body,
-		ThreadID: "aeromesh-tasks",
+		ThreadID: notificationThreadID("aeromesh-tasks"),
 		Data: map[string]any{
 			"taskId": rec.ID,
 		},
@@ -239,7 +252,7 @@ func (a *App) notifyHiddenToTray() {
 		ID:       "aeromesh-tray-hidden",
 		Title:    "AeroMesh 仍在后台运行",
 		Body:     "窗口已最小化到系统托盘，任务将在后台继续运行。点击托盘图标可重新打开。",
-		ThreadID: "aeromesh-tray",
+		ThreadID: notificationThreadID("aeromesh-tray"),
 	}
 	go func() {
 		_ = a.notifier.SendNotification(opts)
@@ -397,6 +410,9 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	a.paths = nextPaths
 	a.mu.Unlock()
 
+	plan := config.ResolveResourcePlan(nextCfg, hw)
+	a.tasks.SetMaxParallel(plan.EffectiveParallelQueue)
+	a.backend.UpdateRuntimeLimits(plan.EffectiveKtx2Threads)
 	if pathsChanged {
 		a.viewer.UpdateDataDir(nextPaths.DataDir)
 		_ = a.tasks.Reload(nextPaths.WorkDir)
@@ -479,11 +495,10 @@ func (a *App) ClearTaskLogs(taskID string) {
 	a.tasks.ClearLogs(taskID)
 }
 
-// GetOptionsCatalog fetches live NodeODX /options when running, falling back to built-in specs otherwise.
+// GetOptionsCatalog extracts live ODX config.py options when running, falling back to built-in specs otherwise.
 func (a *App) GetOptionsCatalog() tasks.OptionsCatalogResponse {
-	if baseURL, token, ok := a.backend.Endpoint(); ok {
-		client := nodeodx.NewClient(baseURL, token)
-		if raw, err := client.GetOptions(context.Background()); err == nil && len(raw) > 0 {
+	if a.backend.IsRunning() {
+		if raw, err := a.backend.QueryOptions(context.Background()); err == nil && len(raw) > 0 {
 			return tasks.BuildOptionsCatalog(raw, "live")
 		}
 	}
@@ -508,11 +523,10 @@ func (a *App) EnqueueTask(taskName, photoDir, preset string) (tasks.TaskRecord, 
 	return a.EnqueueTaskWithOptions(taskName, photoDir, preset, nil)
 }
 
-// EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and appends a new task into the queue.
+// EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and executes ODX directly.
 func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOptions map[string]any) (tasks.TaskRecord, error) {
-	baseURL, token, ok := a.backend.Endpoint()
-	if !ok {
-		return tasks.TaskRecord{}, errors.New("引擎未启动，请先启动 NodeODX 引擎")
+	if !a.backend.IsRunning() {
+		return tasks.TaskRecord{}, errors.New("引擎未启动，请先启动 ODX 引擎")
 	}
 
 	cleanPhoto := strings.TrimSpace(photoDir)
@@ -539,16 +553,16 @@ func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOp
 	a.mu.Unlock()
 
 	plan := config.ResolveResourcePlan(cfg, hw)
-	client := nodeodx.NewClient(baseURL, token)
+	a.tasks.SetMaxParallel(plan.EffectiveParallelQueue)
 
 	var schema []tasks.OptionSchemaItem
-	raw, oerr := client.GetOptions(context.Background())
+	raw, oerr := a.backend.QueryOptions(context.Background())
 	if oerr == nil && len(raw) > 0 {
 		schema = tasks.EnrichOptions(raw)
 	} else {
 		schema = tasks.EnrichOptions(tasks.FallbackRawOptions())
 	}
-	return a.tasks.EnqueueWithOptions(client, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency, customOptions, schema)
+	return a.tasks.EnqueueDirect(a.backend, cleanName, cleanPhoto, preset, images, plan.EffectiveMaxConcurrency, plan.EffectiveKtx2Threads, customOptions, schema)
 }
 
 // CancelTask stops a queued or running task.

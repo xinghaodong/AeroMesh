@@ -33,13 +33,11 @@ func buildStubEngineZipBytes(t *testing.T, wrapSingleRoot bool, includeEvilTrave
 	}
 
 	entries := []string{
-		"odx/win32env.bat",
 		"odx/run.py",
+		"odx/venv/Scripts/python.exe",
 		"odx/SuperBuild/install/bin/PoissonRecon.exe",
 		"odx/SuperBuild/install/bin/Obj2Tiles.exe",
 		"odx/SuperBuild/install/bin/ktx.dll",
-		"nodeodx/nodeodx.exe",
-		"nodeodx/package.json",
 	}
 	for _, rel := range entries {
 		w, err := zw.Create(prefix + rel)
@@ -158,10 +156,9 @@ func TestInstallFromZipZipSlipAndVersionLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(res1.Path, "odx", "venv", "pyvenv.cfg")); err != nil {
 		t.Fatalf("missing relocated pyvenv.cfg: %v", err)
 	}
-	for _, sub := range []string{"data", "tmp"} {
-		if st, serr := os.Stat(filepath.Join(res1.Path, "nodeodx", sub)); serr != nil || !st.IsDir() {
-			t.Fatalf("expected runtime dir nodeodx/%s to be created during install: %v", sub, serr)
-		}
+	// Slim v0.2.0+ packages omit nodeodx/; installer must not fabricate empty nodeodx/ dirs.
+	if _, serr := os.Stat(filepath.Join(res1.Path, "nodeodx")); serr == nil {
+		t.Fatalf("did not expect nodeodx dir to be created for slim package")
 	}
 
 	// 4. Install v2 -> active.json moves Current to v2 and Previous to v1

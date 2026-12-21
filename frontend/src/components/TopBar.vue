@@ -29,7 +29,8 @@ const statusLabel = computed(() => {
   if (st.state === 'running') {
     const q = plan?.effectiveParallelQueue || 1
     const th = plan?.effectiveMaxConcurrency || 8
-    return `就绪 :${st.port} · ${q === 1 ? '串行' : `并发 ${q}`} · ${th} 线程`
+    const mode = st.port > 0 ? `:${st.port}` : '直连 ODX'
+    return `就绪 · ${mode} · ${q === 1 ? '串行' : `并发 ${q}`} · ${th} 线程`
   }
   return '引擎异常'
 })
