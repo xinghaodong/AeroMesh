@@ -23,7 +23,7 @@ import (
 
 // DirectRunner executes an ODX reconstruction directly without NodeODX.
 type DirectRunner interface {
-	RunTask(ctx context.Context, taskUUID, dataDir string, options []nodeodx.TaskOption, ktx2Threads int, onLog func(line string), onProgress func(pct float64)) error
+	RunTask(ctx context.Context, taskUUID, dataDir string, options []nodeodx.TaskOption, ktx2Threads int, onLog func(line string), onProgress func(upd engine.ProgressUpdate)) error
 }
 
 type directJob struct {
@@ -211,6 +211,7 @@ func (m *Manager) executeDirectJob(job directJob) {
 	m.mu.Lock()
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
 		cur.Status = StateRunning
+		cur.Stage = "启动重建引擎"
 		cur.UploadDone = len(job.images)
 		_ = m.saveLocked()
 	}
@@ -221,22 +222,35 @@ func (m *Manager) executeDirectJob(job directJob) {
 
 	var lastNotify time.Time
 	var pctMu sync.Mutex
-	onProgress := func(pct float64) {
+	onProgress := func(upd engine.ProgressUpdate) {
+		stageOrSubChanged := false
+		m.mu.Lock()
+		if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning {
+			if upd.Stage != "" && upd.Stage != cur.Stage {
+				cur.Stage = upd.Stage
+				stageOrSubChanged = true
+			}
+			if upd.IsSplit != cur.IsSplit || upd.SubmodelIndex != cur.SubmodelIndex || upd.SubmodelTotal != cur.SubmodelTotal || upd.ProgressIndeterminate != cur.ProgressIndeterminate {
+				stageOrSubChanged = true
+			}
+			cur.IsSplit = upd.IsSplit
+			cur.SubmodelIndex = upd.SubmodelIndex
+			cur.SubmodelTotal = upd.SubmodelTotal
+			cur.SubmodelProgress = upd.SubmodelProgress
+			cur.ProgressIndeterminate = upd.ProgressIndeterminate
+			if !upd.ProgressIndeterminate && upd.Percent > cur.Progress {
+				cur.Progress = upd.Percent
+			}
+		}
+		m.mu.Unlock()
+
 		pctMu.Lock()
 		now := time.Now()
-		shouldEmit := pct >= 100 || now.Sub(lastNotify) >= 250*time.Millisecond
+		shouldEmit := stageOrSubChanged || upd.Percent >= 100 || now.Sub(lastNotify) >= 250*time.Millisecond
 		if shouldEmit {
 			lastNotify = now
 		}
 		pctMu.Unlock()
-
-		m.mu.Lock()
-		if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning {
-			if pct > cur.Progress {
-				cur.Progress = pct
-			}
-		}
-		m.mu.Unlock()
 		if shouldEmit {
 			m.notifyChange()
 		}
@@ -248,6 +262,17 @@ func (m *Manager) executeDirectJob(job directJob) {
 		return
 	}
 
+	m.mu.Lock()
+	if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning && cur.IsSplit {
+		cur.Stage = "合并分块 3D Tiles"
+		cur.ProgressIndeterminate = false
+		if cur.Progress < 99 {
+			cur.Progress = 99
+		}
+	}
+	m.mu.Unlock()
+	m.notifyChange()
+
 	if res, merr := MergeSubmodelTilesetsIfNeeded(taskDir); merr != nil {
 		writeLog(fmt.Sprintf("[AeroMesh][WARN] 合并分块 3D Tiles 失败：%v", merr))
 	} else if res != nil {
@@ -258,6 +283,9 @@ func (m *Manager) executeDirectJob(job directJob) {
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
 		cur.Status = StateCompleted
 		cur.Progress = 100
+		cur.Stage = ""
+		cur.SubmodelProgress = 0
+		cur.ProgressIndeterminate = false
 		cur.FinishedAt = time.Now().UnixMilli()
 		m.refreshArtifactsLocked(cur)
 		_ = m.saveLocked()
@@ -277,6 +305,7 @@ func (m *Manager) finishDirectFailure(taskID string, err error) {
 			cur.Status = StateFailed
 			cur.Error = err.Error()
 		}
+		cur.ProgressIndeterminate = false
 		cur.FinishedAt = time.Now().UnixMilli()
 		m.refreshArtifactsLocked(cur)
 		_ = m.saveLocked()

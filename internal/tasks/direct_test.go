@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"aeromesh/internal/engine"
 	"aeromesh/internal/nodeodx"
 	"context"
 	"os"
@@ -17,7 +18,7 @@ type fakeDirectRunner struct {
 	lastOpts []nodeodx.TaskOption
 }
 
-func (f *fakeDirectRunner) RunTask(_ context.Context, taskUUID, dataDir string, options []nodeodx.TaskOption, _ int, onLog func(string), onProgress func(float64)) error {
+func (f *fakeDirectRunner) RunTask(_ context.Context, taskUUID, dataDir string, options []nodeodx.TaskOption, _ int, onLog func(string), onProgress func(engine.ProgressUpdate)) error {
 	f.mu.Lock()
 	f.lastUUID = taskUUID
 	f.lastOpts = options
@@ -27,7 +28,7 @@ func (f *fakeDirectRunner) RunTask(_ context.Context, taskUUID, dataDir string, 
 		onLog("INFO: Running opensfm stage")
 	}
 	if onProgress != nil {
-		onProgress(55)
+		onProgress(engine.ProgressUpdate{Percent: 55, Stage: "特征提取与空三解算"})
 	}
 	modelDir := filepath.Join(dataDir, taskUUID, "3d_tiles", "model")
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {

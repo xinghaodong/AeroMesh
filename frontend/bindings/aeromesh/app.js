@@ -240,25 +240,27 @@ export function OpenTaskPreview(taskID) {
 }
 
 /**
- * RemoveTask deletes a finished/canceled/failed task from the queue list.
+ * RemoveTask deletes a finished/canceled/failed task from the queue list, optionally deleting its DataDir output folder.
  * @param {string} taskID
+ * @param {boolean} deleteFiles
  * @returns {$CancellablePromise<void>}
  */
-export function RemoveTask(taskID) {
-    return $Call.ByID(822920652, taskID);
+export function RemoveTask(taskID, deleteFiles) {
+    return $Call.ByID(822920652, taskID, deleteFiles);
 }
 
 /**
- * SaveSettings persists storage directories, concurrency/thread limits (0 = auto), and sleep guard settings.
+ * SaveSettings persists storage directories, concurrency/thread limits (0 = auto), sleep guard, and removal preferences.
  * @param {string} enginesDir
  * @param {string} workDir
  * @param {number} parallelQueue
  * @param {number} maxConcurrency
  * @param {boolean} preventSleep
+ * @param {boolean} deleteOutputOnRemove
  * @returns {$CancellablePromise<$models.AppOverview>}
  */
-export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep) {
-    return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep).then(/** @type {($result: any) => any} */(($result) => {
+export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove) {
+    return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType6($result);
     }));
 }

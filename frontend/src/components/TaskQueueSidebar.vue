@@ -13,7 +13,13 @@ function stateMeta(task) {
     case 'queued':
       return { label: '队列等待中', dot: 'var(--am-orange)' }
     case 'running':
-      return { label: `重建 ${Math.round(task.progress || 0)}%`, dot: 'var(--am-accent)' }
+      if (task.progressIndeterminate) {
+        return { label: `分块 · ${task.stage || '处理中'}`, dot: 'var(--am-accent)' }
+      }
+      if (task.isSplit && task.submodelTotal > 0 && task.submodelIndex > 0) {
+        return { label: `分块 ${task.submodelIndex}/${task.submodelTotal} · ${Math.round(task.progress || 0)}%`, dot: 'var(--am-accent)' }
+      }
+      return { label: `重建 ${Math.round(task.progress || 0)}%${task.stage ? ' · ' + task.stage : ''}`, dot: 'var(--am-accent)' }
     case 'completed':
       return { label: '已完成', dot: 'var(--am-green)' }
     case 'canceled':

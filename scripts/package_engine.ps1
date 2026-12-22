@@ -11,7 +11,7 @@
 param(
     [string]$SourceRoot = 'D:\xuexi\go\stage05-verify\engine-portable',
     [string]$OutDir = 'D:\xuexi\go\aeromesh\dist-engine',
-    [string]$Version = '3.8.7-aeromesh.3',
+    [string]$Version = '3.8.7-aeromesh.4',
     [string]$ReleaseTag = '',
     [string]$BaseUrl = '',
     [switch]$IncludeNodeODX
@@ -39,6 +39,7 @@ $requiredFiles = @(
     @{ Label = 'Patch: config.py';         RelPath = 'odx\modules\config.py' },
     @{ Label = 'Patch: mesh.py';           RelPath = 'odx\modules\mesh.py' },
     @{ Label = 'Patch: splitmerge.py';     RelPath = 'odx\stages\splitmerge.py' },
+    @{ Label = 'Patch: tiler.py';          RelPath = 'odx\modules\tiles\tiler.py' },
     @{ Label = 'Binary: Obj2Tiles.exe';    RelPath = 'odx\SuperBuild\install\bin\Obj2Tiles.exe' },
     @{ Label = 'Binary: PoissonRecon.exe'; RelPath = 'odx\SuperBuild\install\bin\PoissonRecon.exe' },
     @{ Label = 'Native libktx (ktx.dll)';  RelPath = 'odx\SuperBuild\install\bin\ktx.dll' },
@@ -81,6 +82,14 @@ if ($pyExit -ne 0 -or ($importOut -join "`n").Trim() -ne 'ok') {
     throw "Self-check FAILED: venv terrain package import failed (exit=$pyExit): $($importOut -join ' ')"
 }
 Write-Output "  [OK] venv terrain imports         (pymartini + quantized_mesh_encoder: ok)"
+
+# Verify tiler.py skips unused 2D DEM static tiles
+$tilerPy = Join-Path $sourceClean 'odx\modules\tiles\tiler.py'
+$tilerText = Get-Content -LiteralPath $tilerPy -Raw -Encoding UTF8
+if ($tilerText -notmatch '\[AeroMesh\] Skipping 2D DEM static tiles') {
+    throw "Self-check FAILED: tiler.py is missing the AeroMesh skip-DEM-tiles patch ($tilerPy)"
+}
+Write-Output "  [OK] Patch: tiler.py              (skip unused 2D DEM static tiles)"
 
 Write-Output "=== All Self-Checks Passed ==="
 
@@ -152,7 +161,7 @@ $manifest = [ordered]@{
     urls          = @(
         "$($BaseUrl.TrimEnd('/'))/$zipName"
     )
-    notes         = 'Direct ODX v3.8.7 (no NodeODX) + Obj2Tiles v1.12.0 (CETCompat=false, libktx, 8-layer octree) + ODM PoissonRecon + KTX2/Split patches + pymartini/quantized-mesh-encoder'
+    notes         = 'Direct ODX v3.8.7 (no NodeODX) + Obj2Tiles v1.12.0 (CETCompat=false, libktx, 8-layer octree) + ODM PoissonRecon + KTX2/Split/Skip-DEM-2D-Tiles patches + pymartini/quantized-mesh-encoder'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -145,27 +146,7 @@ func (a *App) ImportLocalEngineZip(zipPath string) (updater.InstallResult, error
 		return updater.InstallResult{}, errors.New("所选本地引擎压缩包不存在")
 	}
 
-	version := strings.TrimSuffix(filepath.Base(cleanZip), filepath.Ext(cleanZip))
-	var expectedSHA, notes, engType string
-	var unpackedSize int64
-
-	// Look for companion manifest next to the offline zip.
-	for _, cand := range []string{
-		cleanZip + ".manifest.json",
-		strings.TrimSuffix(cleanZip, filepath.Ext(cleanZip)) + ".manifest.json",
-		filepath.Join(filepath.Dir(cleanZip), "engine-manifest.json"),
-	} {
-		if m, merr := updater.ReadEngineManifestFile(cand); merr == nil {
-			if m.Version != "" {
-				version = m.Version
-			}
-			expectedSHA = m.SHA256
-			notes = m.Notes
-			engType = m.EngineType
-			unpackedSize = m.UnpackedSize
-			break
-		}
-	}
+	version, expectedSHA, notes, engType, unpackedSize := resolveOfflineZipManifest(cleanZip)
 
 	a.mu.Lock()
 	enginesDir := a.cfg.EnginesDir
@@ -231,6 +212,72 @@ func (a *App) InstallVCRedist(installerPath string) error {
 	}
 	cmd := exec.Command(clean, "/install", "/passive", "/norestart")
 	return cmd.Run()
+}
+
+func resolveOfflineZipManifest(cleanZip string) (version, expectedSHA, notes, engType string, unpackedSize int64) {
+	zipBase := filepath.Base(cleanZip)
+	version = inferVersionFromZipName(zipBase)
+
+	// Per-archive companion manifests always belong to this specific zip.
+	for _, cand := range []string{
+		cleanZip + ".manifest.json",
+		strings.TrimSuffix(cleanZip, filepath.Ext(cleanZip)) + ".manifest.json",
+	} {
+		if m, merr := updater.ReadEngineManifestFile(cand); merr == nil {
+			if m.Version != "" {
+				version = m.Version
+			}
+			return version, m.SHA256, m.Notes, m.EngineType, m.UnpackedSize
+		}
+	}
+
+	// Directory-level engine-manifest.json may point to a different build when multiple zips coexist.
+	dirManifest := filepath.Join(filepath.Dir(cleanZip), "engine-manifest.json")
+	if m, merr := updater.ReadEngineManifestFile(dirManifest); merr == nil && manifestMatchesZip(m, zipBase) {
+		if m.Version != "" {
+			version = m.Version
+		}
+		return version, m.SHA256, m.Notes, m.EngineType, m.UnpackedSize
+	}
+	return version, "", "", "", 0
+}
+
+func manifestMatchesZip(m updater.EngineManifest, zipBase string) bool {
+	cleanBase := strings.ToLower(strings.TrimSpace(zipBase))
+	if cleanBase == "" {
+		return false
+	}
+	for _, rawURL := range m.URLs {
+		u := strings.TrimSpace(rawURL)
+		if idx := strings.IndexAny(u, "?#"); idx >= 0 {
+			u = u[:idx]
+		}
+		if strings.EqualFold(path.Base(u), cleanBase) {
+			return true
+		}
+	}
+	ver := strings.ToLower(strings.TrimSpace(m.Version))
+	if ver == "" {
+		return false
+	}
+	stem := strings.TrimSuffix(cleanBase, strings.ToLower(filepath.Ext(cleanBase)))
+	return stem == ver || strings.HasSuffix(stem, "-"+ver) || strings.HasSuffix(stem, "_"+ver)
+}
+
+func inferVersionFromZipName(zipBase string) string {
+	stem := strings.TrimSuffix(zipBase, filepath.Ext(zipBase))
+	for _, prefix := range []string{
+		"aeromesh-engine-windows-amd64-",
+		"aeromesh-engine-windows-arm64-",
+		"aeromesh-engine-linux-amd64-",
+		"aeromesh-engine-darwin-arm64-",
+		"aeromesh-engine-darwin-amd64-",
+	} {
+		if len(stem) > len(prefix) && strings.EqualFold(stem[:len(prefix)], prefix) {
+			return stem[len(prefix):]
+		}
+	}
+	return stem
 }
 
 func maxInt64(a, b int64) int64 {

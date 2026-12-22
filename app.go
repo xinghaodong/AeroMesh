@@ -353,8 +353,8 @@ func (a *App) BrowseDirectory(title, currentDir string) (string, error) {
 	return dlg.PromptForSingleSelection()
 }
 
-// SaveSettings persists storage directories, concurrency/thread limits (0 = auto), and sleep guard settings.
-func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurrency int, preventSleep bool) (AppOverview, error) {
+// SaveSettings persists storage directories, concurrency/thread limits (0 = auto), sleep guard, and removal preferences.
+func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurrency int, preventSleep, deleteOutputOnRemove bool) (AppOverview, error) {
 	nextEngines, nextWork, err := config.ValidateSeparatedDirs(enginesDir, workDir)
 	if err != nil {
 		return a.GetOverview(), err
@@ -392,6 +392,7 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	nextCfg.ParallelQueue = parallelQueue
 	nextCfg.MaxConcurrency = maxConcurrency
 	nextCfg.PreventSleep = preventSleep
+	nextCfg.DeleteOutputOnRemove = deleteOutputOnRemove
 
 	if err := a.store.Save(nextCfg); err != nil {
 		a.mu.Unlock()
@@ -574,13 +575,13 @@ func (a *App) CancelTask(taskID string) error {
 	return a.tasks.Cancel(taskID, client)
 }
 
-// RemoveTask deletes a finished/canceled/failed task from the queue list.
-func (a *App) RemoveTask(taskID string) error {
+// RemoveTask deletes a finished/canceled/failed task from the queue list, optionally deleting its DataDir output folder.
+func (a *App) RemoveTask(taskID string, deleteFiles bool) error {
 	var client *nodeodx.Client
 	if baseURL, token, ok := a.backend.Endpoint(); ok {
 		client = nodeodx.NewClient(baseURL, token)
 	}
-	return a.tasks.Remove(taskID, client)
+	return a.tasks.Remove(taskID, client, deleteFiles)
 }
 
 // OpenFolder opens an existing local folder in the OS file manager.

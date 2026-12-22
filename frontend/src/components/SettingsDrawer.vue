@@ -11,6 +11,7 @@ const editParallelQueue = ref(1)
 const editAutoThreads = ref(true)
 const editMaxConcurrency = ref(8)
 const editPreventSleep = ref(true)
+const editDeleteOutputOnRemove = ref(false)
 
 const maxAllowedQueue = computed(() => store.overview?.plan?.maxAllowedQueue || 2)
 const maxAllowedThreads = computed(() => store.overview?.plan?.maxAllowedThreads || 16)
@@ -25,6 +26,7 @@ function syncFromOverview() {
   editAutoThreads.value = (ov.config.maxConcurrency || 0) === 0
   editMaxConcurrency.value = ov.config.maxConcurrency > 0 ? ov.config.maxConcurrency : (ov.plan?.effectiveMaxConcurrency || 8)
   editPreventSleep.value = ov.config.preventSleep ?? true
+  editDeleteOutputOnRemove.value = ov.config.deleteOutputOnRemove ?? false
 }
 
 watch(() => store.showSettings, (open) => {
@@ -44,7 +46,7 @@ async function handleSave() {
   const rawT = Number(editMaxConcurrency.value)
   const pq = editAutoQueue.value ? 0 : Math.min(maxAllowedQueue.value, Math.max(1, Math.round(Number.isFinite(rawQ) ? rawQ : 1)))
   const mc = editAutoThreads.value ? 0 : Math.min(maxAllowedThreads.value, Math.max(1, Math.round(Number.isFinite(rawT) ? rawT : 2)))
-  await store.saveSettings(editEnginesDir.value, editWorkDir.value, pq, mc, Boolean(editPreventSleep.value))
+  await store.saveSettings(editEnginesDir.value, editWorkDir.value, pq, mc, Boolean(editPreventSleep.value), Boolean(editDeleteOutputOnRemove.value))
 }
 </script>
 
@@ -122,6 +124,18 @@ async function handleSave() {
           </div>
           <div class="am-row-control am-row-end">
             <n-switch v-model:value="editPreventSleep" size="small" />
+          </div>
+        </div>
+
+        <div class="am-divider"></div>
+
+        <div class="am-form-row">
+          <div class="am-row-label">
+            <div class="am-row-title">移除任务时默认删除磁盘成果</div>
+            <div class="am-row-desc">开启后移除弹窗默认勾选删除成果目录（仅删输出目录，不删原始照片）</div>
+          </div>
+          <div class="am-row-control am-row-end">
+            <n-switch v-model:value="editDeleteOutputOnRemove" size="small" />
           </div>
         </div>
       </div>

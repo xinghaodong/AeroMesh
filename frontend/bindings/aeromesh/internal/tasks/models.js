@@ -293,6 +293,48 @@ export class TaskRecord {
              */
             this["progress"] = 0;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["stage"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["isSplit"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["submodelIndex"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["submodelTotal"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["submodelProgress"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["progressIndeterminate"] = undefined;
+        }
         if (!("uploadDone" in $$source)) {
             /**
              * @member
@@ -415,10 +457,10 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
-        const $$createField22_0 = $$createType5;
+        const $$createField28_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("customOptions" in $$parsedSource) {
-            $$parsedSource["customOptions"] = $$createField22_0($$parsedSource["customOptions"]);
+            $$parsedSource["customOptions"] = $$createField28_0($$parsedSource["customOptions"]);
         }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }

@@ -30,13 +30,14 @@ type Paths struct {
 // AppConfig is persisted in ConfigDir/config.json.
 // ParallelQueue == 0 and MaxConcurrency == 0 enable automatic hardware-based allocation.
 type AppConfig struct {
-	EnginesDir     string `json:"enginesDir"`
-	WorkDir        string `json:"workDir"`
-	ActiveEngine   string `json:"activeEngine,omitempty"`
-	MaxConcurrency int    `json:"maxConcurrency"`
-	Ktx2Threads    int    `json:"ktx2Threads"`
-	ParallelQueue  int    `json:"parallelQueue"`
-	PreventSleep   bool   `json:"preventSleep"`
+	EnginesDir           string `json:"enginesDir"`
+	WorkDir              string `json:"workDir"`
+	ActiveEngine         string `json:"activeEngine,omitempty"`
+	MaxConcurrency       int    `json:"maxConcurrency"`
+	Ktx2Threads          int    `json:"ktx2Threads"`
+	ParallelQueue        int    `json:"parallelQueue"`
+	PreventSleep         bool   `json:"preventSleep"`
+	DeleteOutputOnRemove bool   `json:"deleteOutputOnRemove,omitempty"`
 }
 
 // ResolveDefaultPaths computes initial separated directories, preferring non-system fixed drives for heavy storage.
@@ -154,13 +155,14 @@ func (s *Store) LoadOrInit() (AppConfig, Paths, error) {
 	raw, err := os.ReadFile(s.configFile)
 	if err == nil {
 		type rawCfg struct {
-			EnginesDir     string `json:"enginesDir"`
-			WorkDir        string `json:"workDir"`
-			ActiveEngine   string `json:"activeEngine"`
-			MaxConcurrency *int   `json:"maxConcurrency"`
-			Ktx2Threads    *int   `json:"ktx2Threads"`
-			ParallelQueue  *int   `json:"parallelQueue"`
-			PreventSleep   *bool  `json:"preventSleep"`
+			EnginesDir           string `json:"enginesDir"`
+			WorkDir              string `json:"workDir"`
+			ActiveEngine         string `json:"activeEngine"`
+			MaxConcurrency       *int   `json:"maxConcurrency"`
+			Ktx2Threads          *int   `json:"ktx2Threads"`
+			ParallelQueue        *int   `json:"parallelQueue"`
+			PreventSleep         *bool  `json:"preventSleep"`
+			DeleteOutputOnRemove *bool  `json:"deleteOutputOnRemove"`
 		}
 		var loaded rawCfg
 		if uerr := json.Unmarshal(raw, &loaded); uerr == nil {
@@ -182,6 +184,9 @@ func (s *Store) LoadOrInit() (AppConfig, Paths, error) {
 			}
 			if loaded.PreventSleep != nil {
 				cfg.PreventSleep = *loaded.PreventSleep
+			}
+			if loaded.DeleteOutputOnRemove != nil {
+				cfg.DeleteOutputOnRemove = *loaded.DeleteOutputOnRemove
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

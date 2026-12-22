@@ -18,8 +18,8 @@ func TestStoreLoadSaveAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrInit failed: %v", err)
 	}
-	if cfg.MaxConcurrency != 0 || cfg.ParallelQueue != 0 {
-		t.Fatalf("expected auto defaults (0), got %+v", cfg)
+	if cfg.MaxConcurrency != 0 || cfg.ParallelQueue != 0 || cfg.DeleteOutputOnRemove {
+		t.Fatalf("expected auto defaults (0) and DeleteOutputOnRemove=false, got %+v", cfg)
 	}
 	if paths.DataDir != filepath.Join(cfg.WorkDir, "data") {
 		t.Fatalf("expected DataDir under WorkDir, got %s", paths.DataDir)
@@ -34,6 +34,7 @@ func TestStoreLoadSaveAndValidation(t *testing.T) {
 	cfg.WorkDir = customWork
 	cfg.MaxConcurrency = 8
 	cfg.ParallelQueue = 2
+	cfg.DeleteOutputOnRemove = true
 
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -43,7 +44,7 @@ func TestStoreLoadSaveAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second LoadOrInit failed: %v", err)
 	}
-	if loaded.EnginesDir != customEngines || loaded.WorkDir != customWork || loaded.MaxConcurrency != 8 || loaded.ParallelQueue != 2 {
+	if loaded.EnginesDir != customEngines || loaded.WorkDir != customWork || loaded.MaxConcurrency != 8 || loaded.ParallelQueue != 2 || !loaded.DeleteOutputOnRemove {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 	if reloadedPaths.DataDir != filepath.Join(customWork, "data") {

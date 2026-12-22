@@ -1,15 +1,19 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useAppStore } from '../stores/appStore'
 
 const DEFAULT_ENGINE_MANIFEST_URL =
   'https://github.com/xinghaodong/AeroMesh/releases/latest/download/engine-manifest.json'
 
 const store = useAppStore()
+const message = useMessage()
 const manifestUrl = ref(DEFAULT_ENGINE_MANIFEST_URL)
 const fetchedManifest = ref(null)
 const appManifestUrl = ref('')
 const offlineZipPath = ref('')
+const justSwitchedVersion = ref('')
+let switchFlashTimer = null
 
 const enginesDir = computed(() => store.overview?.config?.enginesDir || '')
 
@@ -79,9 +83,24 @@ function resetManifestUrl() {
   manifestUrl.value = DEFAULT_ENGINE_MANIFEST_URL
 }
 
+async function handleSwitchVersion(version) {
+  const ok = await store.switchEngineVersion(version)
+  if (!ok) return
+  justSwitchedVersion.value = version
+  clearTimeout(switchFlashTimer)
+  switchFlashTimer = setTimeout(() => {
+    if (justSwitchedVersion.value === version) justSwitchedVersion.value = ''
+  }, 1500)
+  message.success(`已切换当前引擎为 ${version}`)
+}
+
 async function handleCheckApp() {
   await store.checkAppUpdate(appManifestUrl.value.trim())
 }
+
+onBeforeUnmount(() => {
+  clearTimeout(switchFlashTimer)
+})
 </script>
 
 <template>
@@ -138,15 +157,22 @@ async function handleCheckApp() {
                 暂停下载 (保留断点)
               </button>
             </template>
-            <button
-              v-else-if="isSameBuildInstalled"
-              type="button"
-              class="am-pill-btn solid-accent"
-              :disabled="store.isEngineRunning || store.updaterBusy"
-              @click="store.switchEngineVersion(matchedInstalledVersion.version)"
-            >
-              切换到此版本
-            </button>
+            <n-tooltip v-else-if="isSameBuildInstalled" :disabled="!store.isEngineRunning" placement="top">
+              <template #trigger>
+                <span style="display: inline-flex">
+                  <button
+                    type="button"
+                    class="am-pill-btn solid-accent"
+                    :disabled="store.isEngineRunning || store.updaterBusy || !!store.switchingEngineVersion"
+                    @click="handleSwitchVersion(matchedInstalledVersion.version)"
+                  >
+                    <span v-if="store.switchingEngineVersion === matchedInstalledVersion.version" class="am-spin"></span>
+                    <span>{{ store.switchingEngineVersion === matchedInstalledVersion.version ? '切换中...' : '切换到此版本' }}</span>
+                  </button>
+                </span>
+              </template>
+              请先停止运行中的引擎再切换版本
+            </n-tooltip>
             <button
               v-else
               type="button"
@@ -214,7 +240,10 @@ async function handleCheckApp() {
         </div>
       </div>
 
-      <div class="am-section-title">三、已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
+      <div class="am-section-header">
+        <div class="am-section-title">三、已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
+        <span v-if="store.isEngineRunning" class="am-inline-hint">引擎运行中，切换需先停止引擎</span>
+      </div>
       <div class="am-group-card" style="margin-bottom: 14px">
         <div class="am-form-row compact">
           <div style="min-width: 0; flex: 1">
@@ -229,13 +258,17 @@ async function handleCheckApp() {
         <div v-if="store.engineVersions.length === 0" class="am-card-pad am-row-desc">
           暂未发现已安装引擎，可通过上方在线下载或离线导入
         </div>
-        <template v-for="(v, i) in store.engineVersions" :key="v.version">
-          <div v-if="i > 0" class="am-divider"></div>
-          <div class="am-form-row compact">
+        <TransitionGroup v-else name="am-ver-list" tag="div">
+          <div
+            v-for="v in store.engineVersions"
+            :key="v.version"
+            class="am-form-row compact am-ver-item"
+            :class="{ 'just-switched': v.version === justSwitchedVersion }"
+          >
             <div style="min-width: 0; flex: 1">
               <div class="am-row-compact">
                 <span class="am-row-title">{{ v.version }}</span>
-                <span v-if="v.isActive" class="am-chip ok">当前使用</span>
+                <span v-if="v.isActive" class="am-chip ok" :class="{ pop: v.version === justSwitchedVersion }">当前使用</span>
                 <span v-else-if="v.isPrevious" class="am-chip">回滚备份</span>
               </div>
               <div class="am-row-desc">{{ formatMB(v.sizeBytes) }} · {{ v.engineType }}</div>
@@ -243,15 +276,22 @@ async function handleCheckApp() {
             </div>
             <div class="am-row-compact">
               <button v-if="v.path" type="button" class="am-pill-btn" @click="handleOpenFolder(v.path)">打开</button>
-              <button
-                v-if="!v.isActive"
-                type="button"
-                class="am-pill-btn"
-                :disabled="store.isEngineRunning || store.updaterBusy"
-                @click="store.switchEngineVersion(v.version)"
-              >
-                切换
-              </button>
+              <n-tooltip v-if="!v.isActive" :disabled="!store.isEngineRunning" placement="top">
+                <template #trigger>
+                  <span style="display: inline-flex">
+                    <button
+                      type="button"
+                      class="am-pill-btn"
+                      :disabled="store.isEngineRunning || store.updaterBusy || !!store.switchingEngineVersion || store.deletingEngineVersion === v.version"
+                      @click="handleSwitchVersion(v.version)"
+                    >
+                      <span v-if="store.switchingEngineVersion === v.version" class="am-spin"></span>
+                      <span>{{ store.switchingEngineVersion === v.version ? '切换中...' : '切换' }}</span>
+                    </button>
+                  </span>
+                </template>
+                请先停止运行中的引擎再切换版本
+              </n-tooltip>
               <n-popconfirm
                 v-if="!v.isActive"
                 placement="top-end"
@@ -265,16 +305,17 @@ async function handleCheckApp() {
                   <button
                     type="button"
                     class="am-pill-btn danger"
-                    :disabled="store.updaterBusy"
+                    :disabled="store.updaterBusy || !!store.switchingEngineVersion || store.deletingEngineVersion === v.version"
                   >
-                    清理
+                    <span v-if="store.deletingEngineVersion === v.version" class="am-spin"></span>
+                    <span>{{ store.deletingEngineVersion === v.version ? '清理中...' : '清理' }}</span>
                   </button>
                 </template>
                 确认删除引擎 {{ v.version }}（{{ formatMB(v.sizeBytes) }}）？该版本目录将从磁盘永久移除。
               </n-popconfirm>
             </div>
           </div>
-        </template>
+        </TransitionGroup>
       </div>
 
       <div class="am-section-title">四、AeroMesh 客户端版本自检</div>

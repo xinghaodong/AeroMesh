@@ -65,6 +65,13 @@ export class AppConfig {
              */
             this["preventSleep"] = false;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["deleteOutputOnRemove"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }

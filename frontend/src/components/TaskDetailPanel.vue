@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   AddOutline,
   CheckmarkOutline,
@@ -11,7 +11,58 @@ import { useAppStore } from '../stores/appStore'
 
 const store = useAppStore()
 const copiedKey = ref('')
+const nowMs = ref(Date.now())
+const deleteFilesChecked = ref(false)
+const removeError = ref('')
 let copyTimer = null
+let clockTimer = null
+
+const isRemovingSelected = computed(
+  () => !!store.selectedTask && store.removingTaskId === store.selectedTask.id
+)
+
+watch(
+  () => store.selectedTask?.id,
+  () => {
+    removeError.value = ''
+    deleteFilesChecked.value = Boolean(store.overview?.config?.deleteOutputOnRemove)
+  },
+  { immediate: true }
+)
+
+function handleRemovePopconfirmShow(show) {
+  if (show) {
+    removeError.value = ''
+    deleteFilesChecked.value = Boolean(store.overview?.config?.deleteOutputOnRemove)
+  }
+}
+
+async function handleRemoveTask(taskId) {
+  removeError.value = ''
+  const errMsg = await store.removeTask(taskId, Boolean(store.selectedTask?.outputDir && deleteFilesChecked.value))
+  if (errMsg) removeError.value = errMsg
+}
+
+const isSelectedActive = computed(() =>
+  ['waiting', 'uploading', 'queued', 'running'].includes(store.selectedTask?.status || '')
+)
+
+watch(
+  isSelectedActive,
+  (active) => {
+    if (clockTimer) {
+      clearInterval(clockTimer)
+      clockTimer = null
+    }
+    if (active) {
+      nowMs.value = Date.now()
+      clockTimer = setInterval(() => {
+        nowMs.value = Date.now()
+      }, 1000)
+    }
+  },
+  { immediate: true }
+)
 
 const presetLabel = computed(() => {
   const p = store.selectedTask?.preset
@@ -52,6 +103,17 @@ const hasAllTerrain = computed(() => {
 
 const artifactCount = computed(() => artifactItems.value.filter(i => i.ok).length)
 
+function runningStageSummary(task) {
+  if (!task) return ''
+  if (task.isSplit && task.submodelIndex > 0) {
+    const prefix = task.submodelTotal > 0
+      ? `分块 ${task.submodelIndex}/${task.submodelTotal}`
+      : `分块子模型 #${task.submodelIndex}`
+    return task.stage ? `${prefix} · ${task.stage}` : prefix
+  }
+  return task.stage || '三维重建中'
+}
+
 function stateMeta(task) {
   switch (task.status) {
     case 'waiting':
@@ -61,6 +123,12 @@ function stateMeta(task) {
     case 'queued':
       return { label: '队列等待中', dot: 'var(--am-orange)' }
     case 'running':
+      if (task.progressIndeterminate) {
+        return { label: runningStageSummary(task), dot: 'var(--am-accent)' }
+      }
+      if (task.isSplit && task.submodelTotal > 0 && task.submodelIndex > 0) {
+        return { label: `分块 ${task.submodelIndex}/${task.submodelTotal} · ${Math.round(task.progress || 0)}%`, dot: 'var(--am-accent)' }
+      }
       return { label: `重建 ${Math.round(task.progress || 0)}%`, dot: 'var(--am-accent)' }
     case 'completed':
       return { label: '已完成', dot: 'var(--am-green)' }
@@ -73,7 +141,7 @@ function stateMeta(task) {
 
 function formatDuration(t) {
   if (!t?.createdAt) return '-'
-  const end = t.finishedAt || Date.now()
+  const end = t.finishedAt || nowMs.value
   const sec = Math.max(0, Math.round((end - t.createdAt) / 1000))
   if (sec < 60) return `${sec} 秒`
   const min = Math.floor(sec / 60)
@@ -111,6 +179,7 @@ function openNewTask() {
 
 onBeforeUnmount(() => {
   clearTimeout(copyTimer)
+  if (clockTimer) clearInterval(clockTimer)
 })
 </script>
 
@@ -169,7 +238,12 @@ onBeforeUnmount(() => {
 
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between">
-          <span class="am-row-title">执行进度</span>
+          <span class="am-row-title">
+            执行进度
+            <span v-if="store.selectedTask.status === 'running'" class="am-small am-secondary" style="margin-left: 8px; font-weight: 400">
+              当前阶段：{{ runningStageSummary(store.selectedTask) }}
+            </span>
+          </span>
           <span class="am-small am-secondary">
             <template v-if="store.selectedTask.status === 'uploading'">
               正在流式上传 {{ store.selectedTask.uploadDone }} / {{ store.selectedTask.uploadTotal }}
@@ -180,6 +254,12 @@ onBeforeUnmount(() => {
             <template v-else-if="store.selectedTask.status === 'queued'">
               已入引擎队列，等待空闲槽位
             </template>
+            <template v-else-if="store.selectedTask.status === 'running' && store.selectedTask.progressIndeterminate">
+              块内约 {{ Math.round(store.selectedTask.submodelProgress || 0) }}%
+            </template>
+            <template v-else-if="store.selectedTask.status === 'running' && store.selectedTask.isSplit && store.selectedTask.submodelIndex > 0 && store.selectedTask.submodelProgress > 0">
+              {{ (store.selectedTask.progress || 0).toFixed(1) }}%（块内 {{ Math.round(store.selectedTask.submodelProgress) }}%）
+            </template>
             <template v-else>
               {{ (store.selectedTask.progress || 0).toFixed(1) }}%
             </template>
@@ -189,12 +269,14 @@ onBeforeUnmount(() => {
           type="line"
           :show-indicator="false"
           :height="6"
-          :percentage="Math.round(store.selectedTask.progress || 0)"
+          :processing="store.selectedTask.status === 'running'"
+          :percentage="store.selectedTask.status === 'running' && store.selectedTask.progressIndeterminate ? Math.max(8, Math.round(store.selectedTask.submodelProgress || 0)) : Math.round(store.selectedTask.progress || 0)"
           :status="store.selectedTask.status === 'failed' ? 'error' : store.selectedTask.status === 'completed' ? 'success' : 'info'"
           style="margin-top: 8px"
         />
         <div v-if="store.selectedTask.error" class="am-err-text">{{ store.selectedTask.error }}</div>
         <div v-if="store.selectedTask.terrainError" class="am-err-text">地形切片失败：{{ store.selectedTask.terrainError }}</div>
+        <div v-if="removeError" class="am-err-text">{{ removeError }}</div>
       </div>
 
       <div class="am-action-bar">
@@ -252,18 +334,30 @@ onBeforeUnmount(() => {
         <n-popconfirm
           v-else
           placement="top-end"
-          positive-text="确认移出"
+          :positive-text="store.selectedTask.outputDir && deleteFilesChecked ? '确认删除' : '确认移出'"
           negative-text="取消"
           :positive-button-props="{ type: 'error', size: 'tiny' }"
           :negative-button-props="{ size: 'tiny' }"
-          @positive-click="store.removeTask(store.selectedTask.id)"
+          @update:show="handleRemovePopconfirmShow"
+          @positive-click="handleRemoveTask(store.selectedTask.id)"
         >
           <template #trigger>
-            <button type="button" class="am-pill-btn danger">
-              移出列表
+            <button type="button" class="am-pill-btn danger" :disabled="isRemovingSelected">
+              <span v-if="isRemovingSelected" class="am-spin"></span>
+              <span>{{ isRemovingSelected ? '删除中...' : '移出列表' }}</span>
             </button>
           </template>
-          确认将「{{ store.selectedTask.name }}」移出列表？不会删除磁盘上的成果文件。
+          <div>
+            <div>确认将「{{ store.selectedTask.name }}」移出列表？</div>
+            <div v-if="store.selectedTask.outputDir" class="am-popconfirm-delete-opt">
+              <n-checkbox v-model:checked="deleteFilesChecked" size="small">
+                同时删除磁盘成果目录（不可恢复）
+              </n-checkbox>
+              <div class="am-popconfirm-hint" :class="{ danger: deleteFilesChecked }">
+                {{ deleteFilesChecked ? '将永久删除成果目录，但绝不会删除原始航拍照片。' : '仅移出任务列表，保留磁盘上的成果文件。' }}
+              </div>
+            </div>
+          </div>
         </n-popconfirm>
       </div>
 

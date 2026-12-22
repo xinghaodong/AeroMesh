@@ -29,10 +29,10 @@ func (s *spySink) OnActiveCountChanged(c int) {
 	s.mu.Unlock()
 }
 
-func TestManagerEnqueueCompleteAndDiscover(t *testing.T) {
+func TestManagerEnqueueCompleteAndNoOrphanResurrect(t *testing.T) {
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")
-	// Pre-populate an existing historical task dir before Manager boots.
+	// Pre-populate an untracked directory under data/: Manager must NOT auto-import it as a legacy task.
 	histDir := filepath.Join(dataDir, "legacy-uuid-1234", "3d_tiles", "model")
 	if err := os.MkdirAll(histDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -42,9 +42,8 @@ func TestManagerEnqueueCompleteAndDiscover(t *testing.T) {
 	sink := &spySink{}
 	mgr := NewManager(workDir, sink)
 
-	list := mgr.List()
-	if len(list) != 1 || list[0].ID != "legacy-uuid-1234" || !list[0].Has3DTiles {
-		t.Fatalf("expected discovered legacy task, got %+v", list)
+	if list := mgr.List(); len(list) != 0 {
+		t.Fatalf("expected untracked data dir not to be auto-imported, got %+v", list)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,4 +88,73 @@ func TestManagerEnqueueCompleteAndDiscover(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for queued task completion: %+v", mgr.List())
+}
+
+func TestManagerRemoveOptionalDiskDelete(t *testing.T) {
+	workDir := t.TempDir()
+	dataDir := filepath.Join(workDir, "data")
+	photoDir := filepath.Join(workDir, "photos")
+	if err := os.MkdirAll(photoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	photoFile := filepath.Join(photoDir, "DJI_0001.JPG")
+	if err := os.WriteFile(photoFile, []byte("img"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	keepDir := filepath.Join(dataDir, "uuid-keep")
+	purgeDir := filepath.Join(dataDir, "uuid-purge")
+	for _, d := range []string{keepDir, purgeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "marker.txt"), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seed := []TaskRecord{
+		{ID: "job-keep", NodeUUID: "uuid-keep", Name: "保留成果", PhotoDir: photoDir, Status: StateCompleted, OutputDir: keepDir},
+		{ID: "job-purge", NodeUUID: "uuid-purge", Name: "删除成果", PhotoDir: photoDir, Status: StateCompleted, OutputDir: purgeDir},
+	}
+	raw, _ := json.Marshal(seed)
+	if err := os.WriteFile(filepath.Join(workDir, "tasks.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(workDir, &spySink{})
+
+	// 1. Remove without deleting files: task gone, directory kept, reload does NOT resurrect.
+	if err := mgr.Remove("job-keep", nil, false); err != nil {
+		t.Fatalf("Remove(deleteFiles=false) failed: %v", err)
+	}
+	if _, err := os.Stat(keepDir); err != nil {
+		t.Fatalf("expected keepDir to remain on disk: %v", err)
+	}
+
+	// 2. Remove with deleteFiles=true: output dir deleted, PhotoDir untouched.
+	if err := mgr.Remove("job-purge", nil, true); err != nil {
+		t.Fatalf("Remove(deleteFiles=true) failed: %v", err)
+	}
+	if _, err := os.Stat(purgeDir); !os.IsNotExist(err) {
+		t.Fatalf("expected purgeDir to be deleted, got err=%v", err)
+	}
+	if _, err := os.Stat(photoFile); err != nil {
+		t.Fatalf("expected PhotoDir to remain untouched: %v", err)
+	}
+
+	// 3. Reloading must not resurrect either task.
+	if err := mgr.Reload(workDir); err != nil {
+		t.Fatalf("Reload failed: %v", err)
+	}
+	if got := mgr.List(); len(got) != 0 {
+		t.Fatalf("expected empty list after reload, got %+v", got)
+	}
+
+	// 4. Path guard rejects traversal.
+	for _, bad := range []string{"", ".", "..", "../photos", "a/b", `a\b`} {
+		if _, err := safeTaskOutputDir(dataDir, bad); err == nil {
+			t.Fatalf("expected safeTaskOutputDir to reject %q", bad)
+		}
+	}
 }

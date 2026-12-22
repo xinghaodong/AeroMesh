@@ -233,7 +233,7 @@ func (b *DirectODXBackend) RunTask(
 	options []nodeodx.TaskOption,
 	ktx2Threads int,
 	onLog func(line string),
-	onProgress func(pct float64),
+	onProgress func(upd ProgressUpdate),
 ) error {
 	b.mu.RLock()
 	odxDir := b.odxDir
@@ -272,18 +272,14 @@ func (b *DirectODXBackend) RunTask(
 		return err
 	}
 
+	tracker := NewProgressTracker()
 	if onProgress != nil {
-		// ODX's ODMMergeStage declares progress=100.0 even though odm_postprocess
-		// (Obj2Tiles + entwine) still runs afterwards. Hold reported progress at 99%
-		// until RunTask exits cleanly and explicitly reports 100%.
-		cappedProgress := func(pct float64) {
-			if pct > 99 {
-				pct = 99
-			}
-			onProgress(pct)
-		}
 		b.mu.Lock()
-		b.progressCBs[taskUUID] = cappedProgress
+		b.progressCBs[taskUUID] = func(pct float64) {
+			if upd, changed := tracker.ObserveUDP(pct); changed {
+				onProgress(upd)
+			}
+		}
 		b.mu.Unlock()
 		defer func() {
 			b.mu.Lock()
@@ -316,20 +312,13 @@ func (b *DirectODXBackend) RunTask(
 	}()
 	defer close(stopDone)
 
-	var lastStagePct float64
-	var pctMu sync.Mutex
 	emitLine := func(line string) {
 		if onLog != nil {
 			onLog(line)
 		}
 		if onProgress != nil {
-			if p := estimateStageProgress(line); p > 0 {
-				pctMu.Lock()
-				if p > lastStagePct {
-					lastStagePct = p
-					onProgress(p)
-				}
-				pctMu.Unlock()
+			if upd, changed := tracker.ObserveLog(line); changed {
+				onProgress(upd)
 			}
 		}
 	}
@@ -360,7 +349,7 @@ func (b *DirectODXBackend) RunTask(
 		return fmt.Errorf("ODX 重建异常退出: %w", waitErr)
 	}
 	if onProgress != nil {
-		onProgress(100)
+		onProgress(ProgressUpdate{Percent: 99, Stage: "引擎计算完成，正在收尾"})
 	}
 	return nil
 }
@@ -455,34 +444,4 @@ func (b *DirectODXBackend) emitLog(line string) {
 	}
 }
 
-func estimateStageProgress(line string) float64 {
-	lower := strings.ToLower(line)
-	switch {
-	case strings.Contains(lower, "running dataset stage"):
-		return 3
-	case strings.Contains(lower, "running split stage"):
-		return 6
-	case strings.Contains(lower, "running opensfm stage"):
-		return 15
-	case strings.Contains(lower, "running openmvs stage"):
-		return 35
-	case strings.Contains(lower, "running odm_filterpoints"):
-		return 50
-	case strings.Contains(lower, "running odm_meshing"):
-		return 60
-	case strings.Contains(lower, "running mvs_texturing"):
-		return 72
-	case strings.Contains(lower, "running odm_georeferencing"):
-		return 82
-	case strings.Contains(lower, "running odm_dem"):
-		return 88
-	case strings.Contains(lower, "running odm_orthophoto"):
-		return 93
-	case strings.Contains(lower, "running odm_report"):
-		return 96
-	case strings.Contains(lower, "running odm_postprocess"):
-		return 98
-	default:
-		return 0
-	}
-}
+

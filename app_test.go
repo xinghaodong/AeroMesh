@@ -2,6 +2,8 @@ package main
 
 import (
 	"aeromesh/internal/tasks"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -89,5 +91,43 @@ func TestNotificationThreadID(t *testing.T) {
 		}
 	} else if got != "aeromesh-tasks" {
 		t.Fatalf("expected ThreadID to be preserved on %s, got %q", runtime.GOOS, got)
+	}
+}
+
+func TestResolveOfflineZipManifest(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `{
+		"schemaVersion": 1,
+		"version": "3.8.7-aeromesh.4",
+		"engineType": "odx",
+		"sha256": "117ef2a6c38fd69307dcf29cf7d98467fbe055bb54385cf26012b3d6241a0a26",
+		"urls": ["https://github.com/xinghaodong/AeroMesh/releases/download/engine-3.8.7-aeromesh.4/aeromesh-engine-windows-amd64-3.8.7-aeromesh.4.zip"]
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "engine-manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Matching zip uses directory manifest version and SHA.
+	v4Zip := filepath.Join(dir, "aeromesh-engine-windows-amd64-3.8.7-aeromesh.4.zip")
+	ver, sha, _, engType, _ := resolveOfflineZipManifest(v4Zip)
+	if ver != "3.8.7-aeromesh.4" || sha != "117ef2a6c38fd69307dcf29cf7d98467fbe055bb54385cf26012b3d6241a0a26" || engType != "odx" {
+		t.Fatalf("expected matched manifest for .4 zip, got ver=%q sha=%q engType=%q", ver, sha, engType)
+	}
+
+	// Older zip in same directory ignores mismatched .4 manifest and infers clean version.
+	v3Zip := filepath.Join(dir, "aeromesh-engine-windows-amd64-3.8.7-aeromesh.3.zip")
+	ver, sha, _, _, _ = resolveOfflineZipManifest(v3Zip)
+	if ver != "3.8.7-aeromesh.3" || sha != "" {
+		t.Fatalf("expected mismatched dir manifest to be skipped for .3 zip, got ver=%q sha=%q", ver, sha)
+	}
+
+	// Per-file companion manifest takes precedence.
+	v3Manifest := `{"version": "3.8.7-aeromesh.3", "engineType": "odx", "sha256": "cbd86f34"}`
+	if err := os.WriteFile(v3Zip+".manifest.json", []byte(v3Manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ver, sha, _, _, _ = resolveOfflineZipManifest(v3Zip)
+	if ver != "3.8.7-aeromesh.3" || sha != "cbd86f34" {
+		t.Fatalf("expected per-file manifest to match, got ver=%q sha=%q", ver, sha)
 	}
 }

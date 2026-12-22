@@ -43,6 +43,9 @@ export const useAppStore = defineStore('aeromesh', () => {
 
   const engineBusy = ref(false)
   const taskSubmitting = ref(false)
+  const removingTaskId = ref('')
+  const deletingEngineVersion = ref('')
+  const switchingEngineVersion = ref('')
   const showNewTask = ref(false)
   const newTaskError = ref('')
   const optionsCatalog = ref(null)
@@ -126,10 +129,10 @@ export const useAppStore = defineStore('aeromesh', () => {
     return BrowseDirectory('选择目录', current || '')
   }
 
-  async function saveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep) {
+  async function saveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove = false) {
     settingsError.value = ''
     try {
-      overview.value = await SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep)
+      overview.value = await SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, Boolean(deleteOutputOnRemove))
       tasks.value = overview.value.tasks || []
       showSettings.value = false
       return true
@@ -188,11 +191,17 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
   }
 
-  async function removeTask(id) {
+  async function removeTask(id, deleteFiles = false) {
+    removingTaskId.value = id
     try {
-      await RemoveTask(id)
+      await RemoveTask(id, Boolean(deleteFiles))
+      return ''
     } catch (err) {
-      engineLogs.value.push(`[ERROR] 移除任务失败: ${err?.message || err}`)
+      const msg = err?.message || String(err)
+      engineLogs.value.push(`[ERROR] 移除任务失败: ${msg}`)
+      return msg
+    } finally {
+      if (removingTaskId.value === id) removingTaskId.value = ''
     }
   }
 
@@ -303,21 +312,29 @@ export const useAppStore = defineStore('aeromesh', () => {
 
   async function switchEngineVersion(version) {
     updaterError.value = ''
+    switchingEngineVersion.value = version
     try {
       overview.value = await SwitchEngineVersion(version)
       await refreshEngineVersions()
       updaterNotice.value = `已切换当前引擎为 ${version}`
+      return true
     } catch (err) {
       updaterError.value = err?.message || String(err)
+      return false
+    } finally {
+      if (switchingEngineVersion.value === version) switchingEngineVersion.value = ''
     }
   }
 
   async function deleteEngineVersion(version) {
     updaterError.value = ''
+    deletingEngineVersion.value = version
     try {
       engineVersions.value = (await DeleteEngineVersion(version)) || []
     } catch (err) {
       updaterError.value = err?.message || String(err)
+    } finally {
+      if (deletingEngineVersion.value === version) deletingEngineVersion.value = ''
     }
   }
 
@@ -420,6 +437,9 @@ export const useAppStore = defineStore('aeromesh', () => {
     isEngineRunning,
     engineBusy,
     taskSubmitting,
+    removingTaskId,
+    deletingEngineVersion,
+    switchingEngineVersion,
     showNewTask,
     newTaskError,
     optionsCatalog,

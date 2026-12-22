@@ -44,24 +44,30 @@ type TaskRecord struct {
 	Name          string    `json:"name"`
 	PhotoDir      string    `json:"photoDir"`
 	Preset        string    `json:"preset"`
-	Status        TaskState `json:"status"`
-	Progress      float64   `json:"progress"`
-	UploadDone    int       `json:"uploadDone"`
-	UploadTotal   int       `json:"uploadTotal"`
-	ImagesCount   int       `json:"imagesCount"`
-	CreatedAt     int64     `json:"createdAt"`
-	FinishedAt    int64     `json:"finishedAt,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	OutputDir      string    `json:"outputDir,omitempty"`
-	Has3DTiles     bool      `json:"has3DTiles"`
-	HasDSM         bool      `json:"hasDsm"`
-	HasDTM         bool      `json:"hasDtm"`
-	HasOrthophoto  bool      `json:"hasOrthophoto"`
-	HasTerrainDTM  bool           `json:"hasTerrainDtm"`
-	HasTerrainDSM  bool           `json:"hasTerrainDsm"`
-	TerrainSlicing bool           `json:"terrainSlicing,omitempty"`
-	TerrainError   string         `json:"terrainError,omitempty"`
-	CustomOptions  map[string]any `json:"customOptions,omitempty"`
+	Status                TaskState      `json:"status"`
+	Progress              float64        `json:"progress"`
+	Stage                 string         `json:"stage,omitempty"`
+	IsSplit               bool           `json:"isSplit,omitempty"`
+	SubmodelIndex         int            `json:"submodelIndex,omitempty"`
+	SubmodelTotal         int            `json:"submodelTotal,omitempty"`
+	SubmodelProgress      float64        `json:"submodelProgress,omitempty"`
+	ProgressIndeterminate bool           `json:"progressIndeterminate,omitempty"`
+	UploadDone            int            `json:"uploadDone"`
+	UploadTotal           int            `json:"uploadTotal"`
+	ImagesCount           int            `json:"imagesCount"`
+	CreatedAt             int64          `json:"createdAt"`
+	FinishedAt            int64          `json:"finishedAt,omitempty"`
+	Error                 string         `json:"error,omitempty"`
+	OutputDir             string         `json:"outputDir,omitempty"`
+	Has3DTiles            bool           `json:"has3DTiles"`
+	HasDSM                bool           `json:"hasDsm"`
+	HasDTM                bool           `json:"hasDtm"`
+	HasOrthophoto         bool           `json:"hasOrthophoto"`
+	HasTerrainDTM         bool           `json:"hasTerrainDtm"`
+	HasTerrainDSM         bool           `json:"hasTerrainDsm"`
+	TerrainSlicing        bool           `json:"terrainSlicing,omitempty"`
+	TerrainError          string         `json:"terrainError,omitempty"`
+	CustomOptions         map[string]any `json:"customOptions,omitempty"`
 }
 
 // EventSink notifies the desktop frontend when task list or logs update.
@@ -142,7 +148,6 @@ func (m *Manager) Reload(workDir string) error {
 		}
 	}
 
-	m.scanDataDirLocked()
 	_ = m.saveLocked()
 	snapshot := m.sortedSnapshotLocked()
 	m.mu.Unlock()
@@ -329,8 +334,9 @@ func (m *Manager) Cancel(taskID string, client *nodeodx.Client) error {
 	return nil
 }
 
-// Remove deletes a non-running task record (and requests NodeODX removal if present).
-func (m *Manager) Remove(taskID string, client *nodeodx.Client) error {
+// Remove deletes a non-running task record and optionally deletes its output directory under DataDir.
+// PhotoDir is never modified or deleted.
+func (m *Manager) Remove(taskID string, client *nodeodx.Client, deleteFiles bool) error {
 	m.mu.Lock()
 	rec, ok := m.tasks[taskID]
 	if !ok {
@@ -342,9 +348,29 @@ func (m *Manager) Remove(taskID string, client *nodeodx.Client) error {
 		return errors.New("请先取消运行中或排队中的任务后再移除")
 	}
 	nodeUUID := rec.NodeUUID
-	delete(m.tasks, taskID)
-	delete(m.logs, taskID)
-	_ = m.saveLocked()
+	dataDir := m.dataDir
+	m.mu.Unlock()
+
+	if deleteFiles && nodeUUID != "" {
+		targetDir, err := safeTaskOutputDir(dataDir, nodeUUID)
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(targetDir); err != nil {
+			return fmt.Errorf("删除磁盘成果目录失败（请确认目录未被占用）: %w", err)
+		}
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.tasks[taskID]; exists {
+		if isActiveState(cur.Status) {
+			m.mu.Unlock()
+			return errors.New("请先取消运行中或排队中的任务后再移除")
+		}
+		delete(m.tasks, taskID)
+		delete(m.logs, taskID)
+		_ = m.saveLocked()
+	}
 	m.mu.Unlock()
 
 	if nodeUUID != "" && client != nil {
@@ -352,6 +378,20 @@ func (m *Manager) Remove(taskID string, client *nodeodx.Client) error {
 	}
 	m.notifyChange()
 	return nil
+}
+
+func safeTaskOutputDir(dataDir, nodeUUID string) (string, error) {
+	cleanData := filepath.Clean(strings.TrimSpace(dataDir))
+	uuid := strings.TrimSpace(nodeUUID)
+	if cleanData == "" || cleanData == "." || uuid == "" || uuid == "." || uuid == ".." || strings.ContainsAny(uuid, `/\`) || filepath.Base(uuid) != uuid {
+		return "", errors.New("任务输出目录路径非法，已拒绝删除")
+	}
+	target := filepath.Join(cleanData, uuid)
+	rel, err := filepath.Rel(cleanData, target)
+	if err != nil || rel == "" || rel == "." || rel == ".." || strings.ContainsAny(rel, `/\`) {
+		return "", errors.New("任务输出目录超出工作区范围，已拒绝删除")
+	}
+	return target, nil
 }
 
 func (m *Manager) uploadWorker() {
@@ -574,50 +614,6 @@ func (m *Manager) notifyChange() {
 	}
 }
 
-func (m *Manager) scanDataDirLocked() {
-	knownByNode := make(map[string]bool, len(m.tasks))
-	for _, rec := range m.tasks {
-		if rec.NodeUUID != "" {
-			knownByNode[rec.NodeUUID] = true
-		}
-		knownByNode[rec.ID] = true
-	}
-
-	entries, err := os.ReadDir(m.dataDir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		uuid := e.Name()
-		if knownByNode[uuid] {
-			continue
-		}
-		info, _ := e.Info()
-		created := time.Now().UnixMilli()
-		if info != nil {
-			created = info.ModTime().UnixMilli()
-		}
-		rec := &TaskRecord{
-			ID:        uuid,
-			NodeUUID:  uuid,
-			Name:      "历史工程 " + shortPrefix(uuid),
-			Preset:    "unknown",
-			Status:    StateCompleted,
-			Progress:  100,
-			CreatedAt: created,
-			OutputDir: filepath.Join(m.dataDir, uuid),
-		}
-		m.refreshArtifactsLocked(rec)
-		if !rec.Has3DTiles && !rec.HasDSM && !rec.HasOrthophoto {
-			rec.Status = StateFailed
-			rec.Progress = 0
-		}
-		m.tasks[rec.ID] = rec
-	}
-}
 
 func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
 	dirName := rec.NodeUUID
@@ -800,12 +796,6 @@ func newShortID() string {
 	return "job-" + hex.EncodeToString(buf)
 }
 
-func shortPrefix(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
-}
 
 func isFile(p string) bool {
 	info, err := os.Stat(p)
