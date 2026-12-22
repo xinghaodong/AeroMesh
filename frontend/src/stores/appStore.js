@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   BrowseDirectory,
@@ -75,10 +75,44 @@ export const useAppStore = defineStore('aeromesh', () => {
     document.documentElement.setAttribute('data-theme', isDark.value ? 'dark' : 'light')
   }
 
-  function toggleTheme() {
-    isDark.value = !isDark.value
-    localStorage.setItem('aeromesh-theme', isDark.value ? 'dark' : 'light')
+  function setTheme(dark) {
+    isDark.value = dark
+    localStorage.setItem('aeromesh-theme', dark ? 'dark' : 'light')
     applyThemeAttr()
+  }
+
+  function toggleTheme(event) {
+    const nextDark = !isDark.value
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (!document.startViewTransition || reduceMotion) {
+      setTheme(nextDark)
+      return
+    }
+    const root = document.documentElement
+    const x = event && typeof event.clientX === 'number' ? event.clientX : window.innerWidth / 2
+    const y = event && typeof event.clientY === 'number' ? event.clientY : window.innerHeight / 2
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))
+    root.classList.add('theme-switching')
+    const transition = document.startViewTransition(async () => {
+      setTheme(nextDark)
+      await nextTick()
+    })
+    transition.finished.finally(() => root.classList.remove('theme-switching'))
+    transition.ready
+      .then(() => {
+        const clipPath = [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`]
+        const anim = root.animate(
+          { clipPath: nextDark ? [...clipPath].reverse() : clipPath },
+          {
+            duration: 400,
+            easing: 'ease-in',
+            fill: 'forwards',
+            pseudoElement: nextDark ? '::view-transition-old(root)' : '::view-transition-new(root)'
+          }
+        )
+        transition.finished.finally(() => anim.cancel())
+      })
+      .catch(() => {})
   }
 
   async function selectTask(id) {

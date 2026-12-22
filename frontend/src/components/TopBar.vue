@@ -103,7 +103,7 @@ function openSettings() {
         type="button"
         class="am-icon-btn"
         :title="store.isDark ? '切换到浅色外观' : '切换到深色外观'"
-        @click="store.toggleTheme"
+        @click="store.toggleTheme($event)"
       >
         <n-icon size="14">
           <SunnyOutline v-if="store.isDark" />

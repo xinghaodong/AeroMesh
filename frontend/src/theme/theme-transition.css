@@ -1,0 +1,28 @@
+/* 深浅主题切换：基于 View Transitions API 的点击处圆形扩散/收缩动画。
+   黑 -> 白：新视图在顶层从圆心扩散；白 -> 黑：旧视图在顶层向圆心收缩。 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html[data-theme='dark']::view-transition-old(root) {
+  z-index: 9999;
+}
+html[data-theme='dark']::view-transition-new(root) {
+  z-index: 1;
+}
+
+/* 切换瞬间禁用元素自身的过渡，避免快照抓到中间色 */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
