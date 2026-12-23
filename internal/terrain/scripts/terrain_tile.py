@@ -4,16 +4,19 @@
 Uses the portable engine's bundled rasterio (with PROJ/GDAL data), numpy, pymartini,
 and quantized-mesh-encoder. Zero Docker dependency.
 
-Upgraded with:
-- Streaming EPSG:4326 reprojection (skips reprojection if input is already EPSG:4326).
-- Windowed per-tile reads (no full-raster RAM load, safe for large regional DEMs).
-- Multi-process worker pool (ProcessPoolExecutor) with per-worker dataset & Martini reuse.
-- Adaptive snapZoom for both small drone sites (Z14-Z18) and large regional DEMs.
+Phase-2 features:
+- Streaming uncompressed tiled EPSG:4326 reprojection with strip progress logs.
+- Adaptive maxZoom derived from DEM ground resolution (cap 21; overrideable via --max-zoom).
+- Skips all-nodata empty tiles above snapZoom and writes compact layer.json availability rects.
+- Interleaved dynamic batching (smaller tail chunks) with bounded in-flight backpressure.
+- 5-second heartbeat logs when tail batches take longer to finish.
+- Honors scheduler-supplied --workers for both reprojection and tile worker pool.
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures
 import datetime as dt
 import gzip
@@ -26,6 +29,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Tuple
 
@@ -34,6 +38,7 @@ import rasterio
 from pymartini import Martini
 from rasterio.crs import CRS
 from rasterio.transform import from_bounds
+from rasterio.vrt import WarpedVRT
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 from rasterio.windows import Window, from_bounds as window_from_bounds
 
@@ -41,6 +46,19 @@ _qme_encode = importlib.import_module("quantized_mesh_encoder.encode")
 
 # Per-worker cached handles initialized once per subprocess.
 _WORKER_STATE: dict[str, Any] = {}
+
+
+def _close_worker_state() -> None:
+    ds = _WORKER_STATE.pop("ds", None)
+    if ds is not None:
+        try:
+            ds.close()
+        except Exception:
+            pass
+    _WORKER_STATE.clear()
+
+
+atexit.register(_close_worker_state)
 
 
 def encode_quantized_mesh_f64(
@@ -84,20 +102,21 @@ def log(msg: str) -> None:
     print(f"[terrain] {msg}", flush=True)
 
 
-def prepare_epsg4326(src_tif: Path, dst_tif: Path) -> Path:
-    """Return src_tif directly if already EPSG:4326; otherwise stream-reproject to a tiled GeoTIFF."""
+def prepare_epsg4326(src_tif: Path, dst_tif: Path, kind_tag: str, workers: int) -> Path:
+    """Return src_tif directly if already EPSG:4326; otherwise stream-reproject to an uncompressed tiled GeoTIFF."""
     target_crs = CRS.from_epsg(4326)
     with rasterio.open(src_tif) as src:
         if src.crs is None:
             raise RuntimeError(f"输入 DEM 缺少坐标系信息: {src_tif}")
         if src.crs == target_crs:
-            log("输入 DEM 已是 EPSG:4326，跳过重投影")
+            log(f"[{kind_tag}] [1/3] 输入 DEM 已是 EPSG:4326，跳过重投影")
             return src_tif
 
         transform, width, height = calculate_default_transform(
             src.crs, target_crs, src.width, src.height, *src.bounds
         )
         profile = src.profile.copy()
+        profile.pop("compress", None)
         profile.update(
             driver="GTiff",
             crs=target_crs,
@@ -110,23 +129,43 @@ def prepare_epsg4326(src_tif: Path, dst_tif: Path) -> Path:
             tiled=True,
             blockxsize=512,
             blockysize=512,
-            compress="deflate",
             BIGTIFF="IF_SAFER",
         )
-        num_threads = max(1, min(os.cpu_count() or 1, 16))
-        with rasterio.open(dst_tif, "w", **profile) as dst:
-            reproject(
-                source=rasterio.band(src, 1),
-                destination=rasterio.band(dst, 1),
-                src_transform=src.transform,
-                src_crs=src.crs,
-                src_nodata=src.nodata,
-                dst_transform=transform,
-                dst_crs=target_crs,
-                dst_nodata=-9999.0,
-                resampling=Resampling.bilinear,
-                num_threads=num_threads,
-            )
+        num_threads = max(1, workers)
+        log(f"[{kind_tag}] [1/3] 流式重投影至 EPSG:4326 ({width}x{height}, 无压缩临时图, 线程={num_threads}) ...")
+
+        t0 = time.monotonic()
+        last_log_t = t0
+        next_pct = 10.0
+        strip_h = 1024  # multiple of 512 blockysize
+
+        vrt_kwargs: dict[str, Any] = {
+            "crs": target_crs,
+            "transform": transform,
+            "width": width,
+            "height": height,
+            "resampling": Resampling.bilinear,
+            "nodata": -9999.0,
+            "warp_extras": {"NUM_THREADS": str(num_threads)},
+        }
+        if src.nodata is not None:
+            vrt_kwargs["src_nodata"] = src.nodata
+
+        with WarpedVRT(src, **vrt_kwargs) as vrt, rasterio.open(dst_tif, "w", **profile) as dst:
+            for row_off in range(0, height, strip_h):
+                h = min(strip_h, height - row_off)
+                win = Window(0, row_off, width, h)
+                arr = vrt.read(1, window=win).astype(np.float32, copy=False)
+                dst.write(arr, 1, window=win)
+
+                done_rows = row_off + h
+                pct = done_rows * 100.0 / max(1, height)
+                now = time.monotonic()
+                if done_rows >= height or pct >= next_pct or (now - last_log_t) >= 2.0:
+                    log(f"[{kind_tag}] [1/3] 重投影进度 {pct:.1f}% ({done_rows}/{height} 行, {now - t0:.1f}s)")
+                    last_log_t = now
+                    while next_pct <= pct:
+                        next_pct += 10.0
     return dst_tif
 
 
@@ -137,8 +176,22 @@ def is_valid_mask(arr: np.ndarray, nodata: float | None) -> np.ndarray:
     return valid
 
 
+def estimate_dem_resolution_m(tif_4326: Path) -> float:
+    """Estimate ground resolution in meters from an EPSG:4326 raster."""
+    with rasterio.open(tif_4326) as ds:
+        res_x_deg = abs(float(ds.transform.a))
+        res_y_deg = abs(float(ds.transform.e))
+        b = ds.bounds
+        mid_lat = max(-85.0, min(85.0, 0.5 * (float(b.bottom) + float(b.top))))
+    cos_lat = max(0.1, math.cos(math.radians(mid_lat)))
+    res_x_m = res_x_deg * 111320.0 * cos_lat
+    res_y_m = res_y_deg * 111320.0
+    return max(1e-4, min(res_x_m, res_y_m))
+
+
 def compute_snapped_geo_bounds(
     raw_bounds: Tuple[float, float, float, float],
+    dem_res_m: float,
     max_zoom_override: int | None,
 ) -> Tuple[int, int, int, Tuple[float, float, float, float]]:
     xmin, ymin, xmax, ymax = raw_bounds
@@ -162,8 +215,15 @@ def compute_snapped_geo_bounds(
     ss = -90.0 + y0 * tile_deg
     sn = -90.0 + y1 * tile_deg
 
-    target_max = max_zoom_override if max_zoom_override is not None else 21
-    max_zoom = max(snap_zoom, min(23, int(target_max)))
+    if max_zoom_override is not None and max_zoom_override > 0:
+        max_zoom = max(snap_zoom, min(23, int(max_zoom_override)))
+    else:
+        mid_lat = max(-85.0, min(85.0, 0.5 * (ymin + ymax)))
+        cos_lat = max(0.1, math.cos(math.radians(mid_lat)))
+        # Cell spacing at zoom z is (180 / 2^z) * 111320 * cos(lat) / 256 <= dem_res_m
+        z0_cell_m = (180.0 * 111320.0 * cos_lat) / 256.0
+        auto_z = int(math.ceil(math.log2(max(1.0, z0_cell_m / max(dem_res_m, 1e-4)))))
+        max_zoom = max(snap_zoom, min(21, auto_z))
     return snap_zoom, snap_zoom, max_zoom, (sw, ss, se, sn)
 
 
@@ -303,6 +363,55 @@ def tile_range_for_bounds(z: int, bounds: Tuple[float, float, float, float]) -> 
     return x0, y0, x1, y1
 
 
+def build_available_rects(coords_by_z: dict[int, list[Tuple[int, int]]], max_zoom: int) -> list[list[dict[str, int]]]:
+    """Compress written (x, y) coordinates per zoom level into compact Cesium layer.json rectangles."""
+    available: list[list[dict[str, int]]] = []
+    for z in range(0, max_zoom + 1):
+        pts = coords_by_z.get(z)
+        if not pts:
+            available.append([])
+            continue
+
+        rows: dict[int, list[int]] = defaultdict(list)
+        for x, y in pts:
+            rows[y].append(x)
+
+        active: dict[Tuple[int, int], dict[str, int]] = {}
+        finished: list[dict[str, int]] = []
+        for y in sorted(rows.keys()):
+            xs = sorted(set(rows[y]))
+            runs: list[Tuple[int, int]] = []
+            start_x = prev_x = xs[0]
+            for x in xs[1:]:
+                if x == prev_x + 1:
+                    prev_x = x
+                else:
+                    runs.append((start_x, prev_x))
+                    start_x = prev_x = x
+            runs.append((start_x, prev_x))
+
+            next_active: dict[Tuple[int, int], dict[str, int]] = {}
+            for run in runs:
+                if run in active and active[run]["endY"] == y - 1:
+                    rect = active.pop(run)
+                    rect["endY"] = y
+                    next_active[run] = rect
+                else:
+                    next_active[run] = {
+                        "startX": run[0],
+                        "startY": y,
+                        "endX": run[1],
+                        "endY": y,
+                    }
+            finished.extend(active.values())
+            active = next_active
+
+        finished.extend(active.values())
+        finished.sort(key=lambda r: (r["startY"], r["startX"]))
+        available.append(finished)
+    return available
+
+
 def _init_worker(
     tif_path: str,
     out_dir: str,
@@ -310,8 +419,8 @@ def _init_worker(
     raw_bounds: Tuple[float, float, float, float],
     grid_size: int,
 ) -> None:
+    _close_worker_state()
     ds = rasterio.open(tif_path)
-    _WORKER_STATE.clear()
     _WORKER_STATE.update(
         {
             "ds": ds,
@@ -359,8 +468,10 @@ def _read_window_for_tile(
     return sub_arr, sub_transform
 
 
-def _render_tile_batch(batch: list[Tuple[int, int, int, float]]) -> int:
-    """Render a batch of (z, x, y, err_tol) tiles inside a worker process."""
+def _render_tile_batch(
+    batch: list[Tuple[int, int, int, float, bool]],
+) -> Tuple[list[Tuple[int, int, int]], int]:
+    """Render a batch of (z, x, y, err_tol, skip_empty) tiles inside a worker process."""
     st = _WORKER_STATE
     ds = st["ds"]
     nodata = st["nodata"]
@@ -373,16 +484,18 @@ def _render_tile_batch(batch: list[Tuple[int, int, int, float]]) -> int:
     scale = float(grid_size - 1)
     dst_crs = CRS.from_epsg(4326)
 
-    done = 0
-    for z, x, y, err_tol in batch:
-        col_dir = out_dir / str(z) / str(x)
-        col_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Tuple[int, int, int]] = []
+    skipped = 0
 
+    for z, x, y, err_tol, skip_empty in batch:
         w, s, e, n = tile_bounds_tms(z, x, y)
-        bg_tile = sample_background(bg_grid, raw_bounds, (w, s, e, n), grid_size)
-
         sub_arr, sub_transform = _read_window_for_tile(ds, w, s, e, n, nodata)
-        if sub_arr is not None:
+        if sub_arr is None:
+            if skip_empty:
+                skipped += 1
+                continue
+            north_up = sample_background(bg_grid, raw_bounds, (w, s, e, n), grid_size).astype(np.float32)
+        else:
             dst_dem = np.full((grid_size, grid_size), np.nan, dtype=np.float32)
             dst_transform = from_bounds(w, s, e, n, grid_size, grid_size)
             reproject(
@@ -397,9 +510,17 @@ def _render_tile_batch(batch: list[Tuple[int, int, int, float]]) -> int:
                 resampling=Resampling.bilinear,
             )
             valid_dst = is_valid_mask(dst_dem, None)
-            north_up = np.where(valid_dst, dst_dem, bg_tile).astype(np.float32)
-        else:
-            north_up = bg_tile.astype(np.float32)
+            if skip_empty and not np.any(valid_dst):
+                skipped += 1
+                continue
+            if np.all(valid_dst):
+                north_up = dst_dem
+            else:
+                bg_tile = sample_background(bg_grid, raw_bounds, (w, s, e, n), grid_size)
+                north_up = np.where(valid_dst, dst_dem, bg_tile).astype(np.float32)
+
+        col_dir = out_dir / str(z) / str(x)
+        col_dir.mkdir(parents=True, exist_ok=True)
 
         # Flip vertically so row=0 is south (y increases northward) -> standard CCW lon/lat frame.
         south_up = np.ascontiguousarray(np.flipud(north_up), dtype=np.float32)
@@ -421,14 +542,42 @@ def _render_tile_batch(batch: list[Tuple[int, int, int, float]]) -> int:
         encode_quantized_mesh_f64(buf, positions, verts, tris, grid_size)
         compressed = gzip.compress(buf.getvalue(), compresslevel=6)
         (col_dir / f"{y}.terrain").write_bytes(compressed)
-        done += 1
+        written.append((z, x, y))
 
-    return done
+    return written, skipped
 
 
-def _chunk_tasks(tasks: list[Tuple[int, int, int, float]], workers: int) -> list[list[Tuple[int, int, int, float]]]:
-    chunk_size = max(1, min(64, math.ceil(len(tasks) / max(1, workers * 4))))
-    return [tasks[i : i + chunk_size] for i in range(0, len(tasks), chunk_size)]
+def _build_dynamic_batches(
+    tasks: list[Tuple[int, int, int, float, bool]],
+    workers: int,
+) -> list[list[Tuple[int, int, int, float, bool]]]:
+    """Interleave tasks to balance spatial density and shrink tail batches to flatten stragglers."""
+    n = len(tasks)
+    if n == 0:
+        return []
+    if workers <= 1:
+        step = max(1, min(48, n))
+        return [tasks[i : i + step] for i in range(0, n, step)]
+
+    # Stride interleave spreads dense valid areas and empty nodata areas across all workers
+    stride = max(2, workers * 2)
+    interleaved = [tasks[i] for offset in range(stride) for i in range(offset, n, stride)]
+
+    main_chunk = max(16, min(48, (n // max(1, workers * 8)) or 16))
+    tail_chunk = max(4, min(16, (main_chunk // 3) or 4))
+    tail_start = int(n * 0.85)
+
+    batches: list[list[Tuple[int, int, int, float, bool]]] = []
+    idx = 0
+    while idx < tail_start:
+        end = min(tail_start, idx + main_chunk)
+        batches.append(interleaved[idx:end])
+        idx = end
+    while idx < n:
+        end = min(n, idx + tail_chunk)
+        batches.append(interleaved[idx:end])
+        idx = end
+    return batches
 
 
 def main() -> int:
@@ -436,10 +585,10 @@ def main() -> int:
     parser.add_argument("--input", required=True, help="Source DEM GeoTIFF path")
     parser.add_argument("--output", required=True, help="Output directory for .terrain tiles & layer.json")
     parser.add_argument("--kind", choices=["dtm", "dsm"], required=True)
-    parser.add_argument("--max-zoom", type=int, default=21)
+    parser.add_argument("--max-zoom", type=int, default=0, help="Max zoom override (0 = auto from DEM resolution, cap 21)")
     parser.add_argument("--max-error", type=float, default=0.2, help="MARTINI simplification tolerance in meters")
     parser.add_argument("--grid-size", type=int, default=257, help="Tile grid size (2^k + 1)")
-    parser.add_argument("--workers", type=int, default=0, help="Parallel worker processes (0 = auto)")
+    parser.add_argument("--workers", type=int, default=0, help="Parallel worker processes (0 = conservative auto)")
     args = parser.parse_args()
 
     src_tif = Path(args.input).resolve()
@@ -452,8 +601,13 @@ def main() -> int:
         raise ValueError(f"grid-size 必须是 2^k + 1，收到 {grid_size}")
 
     cpu_count = os.cpu_count() or 1
-    workers = args.workers if args.workers > 0 else max(1, min(cpu_count, 16))
+    if args.workers > 0:
+        workers = max(1, min(args.workers, 16))
+    else:
+        # Conservative fallback when not specified by scheduler (avoid pegging RAM at 99%)
+        workers = max(1, min(max(1, cpu_count // 2), 8))
 
+    kind_tag = args.kind.upper()
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     tmp_root = Path(tempfile.mkdtemp(prefix=f".tmp-qm-{args.kind}-", dir=str(target_dir.parent)))
     t0 = time.time()
@@ -462,62 +616,124 @@ def main() -> int:
         out_dir = tmp_root / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        log(f"[{args.kind.upper()}] 校验/流式重投影至 EPSG:4326 ...")
-        tif_4326 = prepare_epsg4326(src_tif, reprojected_tif)
+        tif_4326 = prepare_epsg4326(src_tif, reprojected_tif, kind_tag, workers)
 
+        log(f"[{kind_tag}] [2/3] 构建防悬崖背景网格与自适应缩放范围 ...")
         bg_grid, raw_bounds, stats = build_filled_background(tif_4326)
-        snap_zoom, min_zoom, max_zoom, snapped = compute_snapped_geo_bounds(raw_bounds, args.max_zoom)
+        dem_res_m = estimate_dem_resolution_m(tif_4326)
+        max_zoom_override = args.max_zoom if args.max_zoom > 0 else None
+        snap_zoom, min_zoom, max_zoom, snapped = compute_snapped_geo_bounds(
+            raw_bounds, dem_res_m, max_zoom_override
+        )
 
-        available = []
-        all_tasks: list[Tuple[int, int, int, float]] = []
+        all_tasks: list[Tuple[int, int, int, float, bool]] = []
         for z in range(0, max_zoom + 1):
             x0, y0, x1, y1 = tile_range_for_bounds(z, snapped)
-            available.append([{"startX": x0, "startY": y0, "endX": x1, "endY": y1}])
             err_tol = float(args.max_error) if z >= min_zoom else max(float(args.max_error), 2.0)
+            skip_empty = z > snap_zoom
             for x in range(x0, x1 + 1):
                 for y in range(y0, y1 + 1):
-                    all_tasks.append((z, x, y, err_tol))
+                    all_tasks.append((z, x, y, err_tol, skip_empty))
 
         total_planned = len(all_tasks)
         effective_workers = 1 if (total_planned < 24 or workers <= 1) else min(workers, total_planned)
+        mode_label = f"指定 {max_zoom}" if max_zoom_override else f"自适应 {max_zoom} (DEM≈{dem_res_m:.3f}m)"
         log(
-            f"[{args.kind.upper()}] 范围对齐 snapZoom={snap_zoom}, 级别 0~{max_zoom}, "
-            f"共 {total_planned} 块瓦片, 并发进程={effective_workers}, "
+            f"[{kind_tag}] [3/3] 开始切片: snapZoom={snap_zoom}, 级别 0~{max_zoom} ({mode_label}), "
+            f"计划 {total_planned} 块瓦片, 并发进程={effective_workers}, "
             f"平均高程 {stats['meanHeight']}m ({stats['minHeight']}m ~ {stats['maxHeight']}m)"
         )
 
-        total_tiles = 0
+        coords_by_z: dict[int, list[Tuple[int, int]]] = defaultdict(list)
+        total_written = 0
+        total_skipped = 0
+        processed_tasks = 0
+        t_tile_start = time.time()
+
         if effective_workers == 1:
             _init_worker(str(tif_4326), str(out_dir), bg_grid, raw_bounds, grid_size)
             try:
-                for batch in _chunk_tasks(all_tasks, 1):
-                    total_tiles += _render_tile_batch(batch)
-                    if total_tiles == total_planned or total_tiles % max(1, total_planned // 10) == 0:
-                        pct = total_tiles * 100.0 / max(1, total_planned)
-                        log(f"[{args.kind.upper()}] 进度 {total_tiles}/{total_planned} ({pct:.1f}%)")
+                batches = _build_dynamic_batches(all_tasks, 1)
+                last_report_t = t_tile_start
+                for batch in batches:
+                    written_coords, skipped = _render_tile_batch(batch)
+                    for z, x, y in written_coords:
+                        coords_by_z[z].append((x, y))
+                    total_written += len(written_coords)
+                    total_skipped += skipped
+                    processed_tasks += len(written_coords) + skipped
+                    now = time.time()
+                    if processed_tasks >= total_planned or (now - last_report_t) >= 2.0:
+                        pct = processed_tasks * 100.0 / max(1, total_planned)
+                        rate = processed_tasks / max(0.1, now - t_tile_start)
+                        log(
+                            f"[{kind_tag}] [3/3] 进度 {processed_tasks}/{total_planned} ({pct:.1f}%, {rate:.1f} 块/秒, "
+                            f"写出 {total_written}, 跳过空块 {total_skipped})"
+                        )
+                        last_report_t = now
             finally:
-                ds = _WORKER_STATE.pop("ds", None)
-                if ds is not None:
-                    ds.close()
+                _close_worker_state()
         else:
-            batches = _chunk_tasks(all_tasks, effective_workers)
-            last_report_t = time.time()
+            batches = _build_dynamic_batches(all_tasks, effective_workers)
+            max_in_flight = effective_workers * 2
+            batch_idx = 0
+            last_report_t = t_tile_start
+
             with concurrent.futures.ProcessPoolExecutor(
                 max_workers=effective_workers,
                 initializer=_init_worker,
                 initargs=(str(tif_4326), str(out_dir), bg_grid, raw_bounds, grid_size),
             ) as pool:
-                futs = [pool.submit(_render_tile_batch, batch) for batch in batches]
-                for fut in concurrent.futures.as_completed(futs):
-                    total_tiles += fut.result()
-                    now = time.time()
-                    if total_tiles == total_planned or now - last_report_t >= 2.0:
-                        pct = total_tiles * 100.0 / max(1, total_planned)
-                        elapsed = max(0.1, now - t0)
-                        rate = total_tiles / elapsed
-                        log(f"[{args.kind.upper()}] 进度 {total_tiles}/{total_planned} ({pct:.1f}%, {rate:.1f} 块/秒)")
-                        last_report_t = now
+                pending: set[concurrent.futures.Future] = set()
+                try:
+                    while batch_idx < len(batches) and len(pending) < max_in_flight:
+                        pending.add(pool.submit(_render_tile_batch, batches[batch_idx]))
+                        batch_idx += 1
 
+                    while pending:
+                        done, pending = concurrent.futures.wait(
+                            pending,
+                            timeout=5.0,
+                            return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                        now = time.time()
+                        if not done:
+                            pct = processed_tasks * 100.0 / max(1, total_planned)
+                            elapsed = max(0.1, now - t_tile_start)
+                            log(
+                                f"[{kind_tag}] [3/3] 尾块心跳: 已处理 {processed_tasks}/{total_planned} ({pct:.1f}%), "
+                                f"写出 {total_written}, 跳过空块 {total_skipped}, "
+                                f"在途批次 {len(pending)}, 已耗时 {elapsed:.1f}s"
+                            )
+                            last_report_t = now
+                            continue
+
+                        for fut in done:
+                            written_coords, skipped = fut.result()
+                            for z, x, y in written_coords:
+                                coords_by_z[z].append((x, y))
+                            total_written += len(written_coords)
+                            total_skipped += skipped
+                            processed_tasks += len(written_coords) + skipped
+
+                            if batch_idx < len(batches):
+                                pending.add(pool.submit(_render_tile_batch, batches[batch_idx]))
+                                batch_idx += 1
+
+                        if processed_tasks >= total_planned or (now - last_report_t) >= 2.0:
+                            pct = processed_tasks * 100.0 / max(1, total_planned)
+                            rate = processed_tasks / max(0.1, now - t_tile_start)
+                            log(
+                                f"[{kind_tag}] [3/3] 进度 {processed_tasks}/{total_planned} ({pct:.1f}%, {rate:.1f} 块/秒, "
+                                f"写出 {total_written}, 跳过空块 {total_skipped})"
+                            )
+                            last_report_t = now
+                except Exception:
+                    for fut in pending:
+                        fut.cancel()
+                    raise
+
+        available = build_available_rects(coords_by_z, max_zoom)
         layer_json = {
             "tilejson": "2.1.0",
             "format": "quantized-mesh-1.0",
@@ -539,7 +755,9 @@ def main() -> int:
             "minZoom": min_zoom,
             "maxZoom": max_zoom,
             "snapZoom": snap_zoom,
-            "tileCount": total_tiles,
+            "tileCount": total_written,
+            "skippedEmptyTiles": total_skipped,
+            "demResolutionM": round(dem_res_m, 4),
             **stats,
             "generatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
         }
@@ -550,7 +768,10 @@ def main() -> int:
             shutil.rmtree(target_dir)
         os.replace(str(out_dir), str(target_dir))
         elapsed = time.time() - t0
-        log(f"[{args.kind.upper()}] 完成 -> {target_dir} ({total_tiles} 块瓦片, zoom 0~{max_zoom}, 耗时 {elapsed:.1f}s)")
+        log(
+            f"[{kind_tag}] 完成 -> {target_dir} (写出 {total_written} 块, 跳过空块 {total_skipped} 块, "
+            f"zoom 0~{max_zoom}, 总耗时 {elapsed:.1f}s)"
+        )
         return 0
     finally:
         if tmp_root.exists():

@@ -11,7 +11,7 @@
 param(
     [string]$SourceRoot = 'D:\xuexi\go\stage05-verify\engine-portable',
     [string]$OutDir = 'D:\xuexi\go\aeromesh\dist-engine',
-    [string]$Version = '3.8.7-aeromesh.4',
+    [string]$Version = '3.8.7-aeromesh.5',
     [string]$ReleaseTag = '',
     [string]$BaseUrl = '',
     [switch]$IncludeNodeODX
@@ -40,6 +40,7 @@ $requiredFiles = @(
     @{ Label = 'Patch: mesh.py';           RelPath = 'odx\modules\mesh.py' },
     @{ Label = 'Patch: splitmerge.py';     RelPath = 'odx\stages\splitmerge.py' },
     @{ Label = 'Patch: tiler.py';          RelPath = 'odx\modules\tiles\tiler.py' },
+    @{ Label = 'Patch: dem/merge.py';      RelPath = 'odx\modules\dem\merge.py' },
     @{ Label = 'Binary: Obj2Tiles.exe';    RelPath = 'odx\SuperBuild\install\bin\Obj2Tiles.exe' },
     @{ Label = 'Binary: PoissonRecon.exe'; RelPath = 'odx\SuperBuild\install\bin\PoissonRecon.exe' },
     @{ Label = 'Native libktx (ktx.dll)';  RelPath = 'odx\SuperBuild\install\bin\ktx.dll' },
@@ -83,13 +84,29 @@ if ($pyExit -ne 0 -or ($importOut -join "`n").Trim() -ne 'ok') {
 }
 Write-Output "  [OK] venv terrain imports         (pymartini + quantized_mesh_encoder: ok)"
 
-# Verify tiler.py skips unused 2D DEM static tiles
+# Verify tiler.py patches (skip 2D DEM static tiles + parallel orthophoto tiles)
 $tilerPy = Join-Path $sourceClean 'odx\modules\tiles\tiler.py'
 $tilerText = Get-Content -LiteralPath $tilerPy -Raw -Encoding UTF8
 if ($tilerText -notmatch '\[AeroMesh\] Skipping 2D DEM static tiles') {
     throw "Self-check FAILED: tiler.py is missing the AeroMesh skip-DEM-tiles patch ($tilerPy)"
 }
-Write-Output "  [OK] Patch: tiler.py              (skip unused 2D DEM static tiles)"
+if ($tilerText -notmatch '\[AeroMesh\] Orthophoto tiles 并行切片启动') {
+    throw "Self-check FAILED: tiler.py is missing the AeroMesh parallel orthophoto tiles patch ($tilerPy)"
+}
+Write-Output "  [OK] Patch: tiler.py              (skip DEM 2D tiles + parallel orthophoto tiles)"
+
+# Verify dem/merge.py and splitmerge.py parallel DEM merge patches
+$mergePy = Join-Path $sourceClean 'odx\modules\dem\merge.py'
+$mergeText = Get-Content -LiteralPath $mergePy -Raw -Encoding UTF8
+if ($mergeText -notmatch '\[AeroMesh\] DEM 合并并行启动') {
+    throw "Self-check FAILED: dem/merge.py is missing the AeroMesh parallel DEM merge patch ($mergePy)"
+}
+$splitMergePy = Join-Path $sourceClean 'odx\stages\splitmerge.py'
+$splitMergeText = Get-Content -LiteralPath $splitMergePy -Raw -Encoding UTF8
+if ($splitMergeText -notmatch 'euclidean_merge_dems\([^)]*max_workers=args\.max_concurrency') {
+    throw "Self-check FAILED: splitmerge.py does not pass max_workers=args.max_concurrency to euclidean_merge_dems ($splitMergePy)"
+}
+Write-Output "  [OK] Patch: dem/merge.py          (parallel DEM merge + splitmerge max_workers)"
 
 Write-Output "=== All Self-Checks Passed ==="
 
@@ -161,7 +178,7 @@ $manifest = [ordered]@{
     urls          = @(
         "$($BaseUrl.TrimEnd('/'))/$zipName"
     )
-    notes         = 'Direct ODX v3.8.7 (no NodeODX) + Obj2Tiles v1.12.0 (CETCompat=false, libktx, 8-layer octree) + ODM PoissonRecon + KTX2/Split/Skip-DEM-2D-Tiles patches + pymartini/quantized-mesh-encoder'
+    notes         = 'Direct ODX v3.8.7 (no NodeODX) + Obj2Tiles v1.12.0 (CETCompat=false, libktx, 8-layer octree) + ODM PoissonRecon + KTX2/Split/Skip-DEM-2D-Tiles/Parallel-Ortho-Tiles/Parallel-DEM-Merge patches + pymartini/quantized-mesh-encoder'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

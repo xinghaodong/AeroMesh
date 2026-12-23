@@ -55,6 +55,7 @@ type GenerateOptions struct {
 	WorkDir  string
 	MaxZoom  int
 	MaxError float64
+	Workers  int
 	Force    bool
 	Log      func(line string)
 }
@@ -126,8 +127,8 @@ func GenerateForTask(ctx context.Context, engineRoot, taskDir string, opts Gener
 	}
 
 	maxZoom := opts.MaxZoom
-	if maxZoom <= 0 {
-		maxZoom = 21
+	if maxZoom < 0 {
+		maxZoom = 0
 	}
 	maxError := opts.MaxError
 	if maxError <= 0 {
@@ -198,6 +199,9 @@ func GenerateForTask(ctx context.Context, engineRoot, taskDir string, opts Gener
 			"--kind", string(kind),
 			"--max-zoom", strconv.Itoa(maxZoom),
 			"--max-error", strconv.FormatFloat(maxError, 'f', -1, 64),
+		}
+		if opts.Workers > 0 {
+			args = append(args, "--workers", strconv.Itoa(opts.Workers))
 		}
 		cmd := exec.CommandContext(ctx, pyPath, args...)
 		hideSubprocess(cmd)
