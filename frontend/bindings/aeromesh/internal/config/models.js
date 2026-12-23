@@ -88,7 +88,7 @@ export class AppConfig {
 }
 
 /**
- * HardwareProfile describes host CPU logical threads and physical memory capacity.
+ * HardwareProfile describes host CPU logical threads, physical memory, and optional NVIDIA GPU.
  */
 export class HardwareProfile {
     /**
@@ -109,6 +109,34 @@ export class HardwareProfile {
              * @type {number}
              */
             this["totalRamGb"] = 0;
+        }
+        if (!("hasGpu" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasGpu"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["gpuName"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["gpuCount"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["gpuVramGb"] = undefined;
         }
 
         Object.assign(this, $$source);

@@ -43,12 +43,10 @@ async function handleRemoveTask(taskId) {
   if (errMsg) removeError.value = errMsg
 }
 
-const isSelectedActive = computed(() =>
-  ['waiting', 'uploading', 'queued', 'running'].includes(store.selectedTask?.status || '')
-)
+const isSelectedRunning = computed(() => store.selectedTask?.status === 'running')
 
 watch(
-  isSelectedActive,
+  isSelectedRunning,
   (active) => {
     if (clockTimer) {
       clearInterval(clockTimer)
@@ -100,6 +98,17 @@ const hasAllTerrain = computed(() => {
   if (t.hasDsm && !t.hasTerrainDsm) return false
   return hasDem.value
 })
+const hasRunningModelingTask = computed(() =>
+  store.tasks.some((t) => t.status === 'running' || t.status === 'uploading')
+)
+const terrainBtnDisabled = computed(
+  () => !!store.selectedTask?.terrainSlicing || hasRunningModelingTask.value
+)
+const terrainBtnTooltip = computed(() => {
+  if (store.selectedTask?.terrainSlicing) return '正在生成离线地形切片，请稍候'
+  if (hasRunningModelingTask.value) return '当前有建模任务正在运行，请等待完成后再生成地形切片，避免争抢 CPU/内存'
+  return ''
+})
 
 const artifactCount = computed(() => artifactItems.value.filter(i => i.ok).length)
 
@@ -140,9 +149,16 @@ function stateMeta(task) {
 }
 
 function formatDuration(t) {
-  if (!t?.createdAt) return '-'
+  if (!t) return '-'
+  // 排队/等待/上传阶段尚未开始建模，不计入执行耗时
+  if (['waiting', 'uploading', 'queued'].includes(t.status) && !t.startedAt) {
+    return '-'
+  }
+  // 优先使用实际开始运行的 startedAt；仅对旧版本历史已完成任务回退 createdAt
+  const start = t.startedAt || (t.finishedAt && t.status === 'completed' ? t.createdAt : 0)
+  if (!start) return '-'
   const end = t.finishedAt || nowMs.value
-  const sec = Math.max(0, Math.round((end - t.createdAt) / 1000))
+  const sec = Math.max(0, Math.round((end - start) / 1000))
   if (sec < 60) return `${sec} 秒`
   const min = Math.floor(sec / 60)
   const rem = sec % 60
@@ -274,6 +290,9 @@ onBeforeUnmount(() => {
           :status="store.selectedTask.status === 'failed' ? 'error' : store.selectedTask.status === 'completed' ? 'success' : 'info'"
           style="margin-top: 8px"
         />
+        <div v-if="store.selectedTask.status === 'running' && store.selectedTask.stageDetail" class="am-small am-secondary" style="margin-top: 6px">
+          {{ store.selectedTask.stageDetail }}
+        </div>
         <div v-if="store.selectedTask.error" class="am-err-text">{{ store.selectedTask.error }}</div>
         <div v-if="store.selectedTask.terrainError" class="am-err-text">地形切片失败：{{ store.selectedTask.terrainError }}</div>
         <div v-if="removeError" class="am-err-text">{{ removeError }}</div>
@@ -302,15 +321,21 @@ onBeforeUnmount(() => {
           <span>打开产物目录</span>
         </button>
 
-        <button
-          v-if="hasDem"
-          type="button"
-          class="am-pill-btn"
-          :disabled="!!store.selectedTask.terrainSlicing"
-          @click="store.generateTerrain(store.selectedTask.id, hasAllTerrain)"
-        >
-          <span>{{ store.selectedTask.terrainSlicing ? '地形切片中...' : hasAllTerrain ? '重切地形' : '生成地形切片' }}</span>
-        </button>
+        <n-tooltip v-if="hasDem" :disabled="!terrainBtnTooltip" placement="top">
+          <template #trigger>
+            <span style="display: inline-flex">
+              <button
+                type="button"
+                class="am-pill-btn"
+                :disabled="terrainBtnDisabled"
+                @click="store.generateTerrain(store.selectedTask.id, hasAllTerrain)"
+              >
+                <span>{{ store.selectedTask.terrainSlicing ? '地形切片中...' : hasAllTerrain ? '重切地形' : '生成地形切片' }}</span>
+              </button>
+            </span>
+          </template>
+          {{ terrainBtnTooltip }}
+        </n-tooltip>
 
         <span class="am-action-spacer"></span>
 

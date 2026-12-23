@@ -1,0 +1,248 @@
+package estimator
+
+import (
+	"aeromesh/internal/config"
+	"testing"
+)
+
+func TestEstimateAnchors463Photos(t *testing.T) {
+	// Baseline machine: 16-thread 32GB CPU-only laptop (no NVIDIA GPU)
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     false,
+	}
+
+	// Anchor 1: 463 photos, standard (pc-quality=low), non-split -> ~68 min, ~27.3 GB RAM (warn on 32GB, not red)
+	nonSplit := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "standard",
+	}, hw, 15, nil)
+	if nonSplit.MinMinutes > 68 || nonSplit.MaxMinutes < 68 {
+		t.Fatalf("expected non-split 463 duration range to cover ~68m, got %d~%d", nonSplit.MinMinutes, nonSplit.MaxMinutes)
+	}
+	if nonSplit.RamPeakMaxGB < 26.0 || nonSplit.RamPeakMaxGB > 34.0 {
+		t.Fatalf("expected non-split 463 RAM peak near 27.3GB, got %.1f~%.1f", nonSplit.RamPeakMinGB, nonSplit.RamPeakMaxGB)
+	}
+	if nonSplit.RamRisk != "warn" {
+		t.Fatalf("expected warn RAM risk on 32GB host when approaching limit (%.1f GB), got %s", nonSplit.RamPeakMaxGB, nonSplit.RamRisk)
+	}
+
+	// Anchor 2: 463 photos, standard, split=250 -> ~89 min, ~12 GB RAM (safe)
+	splitLow := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "standard",
+		CustomOptions: map[string]any{
+			"split":         250,
+			"split-overlap": 150,
+		},
+	}, hw, 15, nil)
+	if !splitLow.SplitActive || splitLow.EstimatedSubmodel < 2 {
+		t.Fatalf("expected splitActive=true and >=2 submodels, got %+v", splitLow)
+	}
+	if splitLow.MinMinutes > 89 || splitLow.MaxMinutes < 89 {
+		t.Fatalf("expected split 463 duration range to cover ~89m, got %d~%d", splitLow.MinMinutes, splitLow.MaxMinutes)
+	}
+	if splitLow.RamPeakMaxGB >= nonSplit.RamPeakMinGB {
+		t.Fatalf("expected split RAM (%.1f) to be substantially lower than non-split (%.1f)", splitLow.RamPeakMaxGB, nonSplit.RamPeakMinGB)
+	}
+	if splitLow.RamRisk != "safe" {
+		t.Fatalf("expected safe RAM risk for 463 standard split on 32GB, got %s (max=%.1f)", splitLow.RamRisk, splitLow.RamPeakMaxGB)
+	}
+
+	// Anchor 3: 463 photos, fine (pc-quality=medium), non-split on 32GB -> danger (far exceeds 32GB)
+	fineNonSplit := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "fine",
+	}, hw, 15, nil)
+	if fineNonSplit.RamRisk != "danger" {
+		t.Fatalf("expected danger RAM risk for 463 fine non-split on 32GB, got %s (max=%.1f)", fineNonSplit.RamRisk, fineNonSplit.RamPeakMaxGB)
+	}
+
+	// Anchor 4: Same 463 fine non-split on a 512GB + dual 4090 workstation -> safe & much faster!
+	ws := config.HardwareProfile{
+		CPUCores:   64,
+		TotalRAMGB: 512.0,
+		HasGPU:     true,
+		GPUName:    "NVIDIA GeForce RTX 4090",
+		GPUCount:   2,
+		GPUVRAMGB:  24.0,
+	}
+	wsEst := Estimate(Input{PhotoCount: 463, Preset: "fine"}, ws, 24, nil)
+	if wsEst.RamRisk != "safe" {
+		t.Fatalf("expected safe RAM risk on 512GB workstation, got %s", wsEst.RamRisk)
+	}
+	if wsEst.MaxMinutes >= fineNonSplit.MaxMinutes {
+		t.Fatalf("expected 4090 workstation (%dm) to be faster than CPU-only host (%dm)", wsEst.MaxMinutes, fineNonSplit.MaxMinutes)
+	}
+
+	// Anchor 5: Mid-range CUDA GPU should estimate faster than CPU-only
+	gpuHost := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     true,
+		GPUName:    "NVIDIA GeForce RTX 4060",
+		GPUCount:   1,
+		GPUVRAMGB:  8.0,
+	}
+	cpuEst := Estimate(Input{PhotoCount: 200, Preset: "standard"}, hw, 15, nil)
+	gpuEst := Estimate(Input{PhotoCount: 200, Preset: "standard"}, gpuHost, 15, nil)
+	if gpuEst.MaxMinutes >= cpuEst.MaxMinutes {
+		t.Fatalf("expected CUDA GPU (%dm) to be faster than CPU-only (%dm)", gpuEst.MaxMinutes, cpuEst.MaxMinutes)
+	}
+}
+
+func TestEstimate974FastTexturingRAMAndPeakDisk(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   18,
+		TotalRAMGB: 31.3,
+		HasGPU:     false,
+	}
+	nonSplit := Estimate(Input{PhotoCount: 974, Preset: "fast"}, hw, 15, nil)
+	if nonSplit.RamRisk != "warn" {
+		t.Fatalf("expected 974 fast non-split on 31.3GB to warn due to texrecon memory, got %s (%.1f~%.1f GB)",
+			nonSplit.RamRisk, nonSplit.RamPeakMinGB, nonSplit.RamPeakMaxGB)
+	}
+	if nonSplit.PeakDiskMaxGB < 20.0 {
+		t.Fatalf("expected 974 fast peak disk >= 20GB, got %.1f~%.1f GB", nonSplit.PeakDiskMinGB, nonSplit.PeakDiskMaxGB)
+	}
+
+	withSplit := Estimate(Input{
+		PhotoCount:    974,
+		Preset:        "fast",
+		CustomOptions: map[string]any{"split": 250, "split-overlap": 150},
+	}, hw, 15, nil)
+	if withSplit.RamPeakMaxGB >= nonSplit.RamPeakMinGB {
+		t.Fatalf("expected split RAM (%.1f) to be substantially lower than non-split (%.1f)",
+			withSplit.RamPeakMaxGB, nonSplit.RamPeakMinGB)
+	}
+}
+
+func TestEstimateLocalHistoryCalibration(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     false,
+	}
+	in := Input{PhotoCount: 200, Preset: "standard"}
+
+	base := Estimate(in, hw, 15, nil)
+	samples := []HistorySample{
+		{PhotoCount: 200, Preset: "standard", ActualMinutes: float64(base.MinMinutes+base.MaxMinutes) * 0.5 * 1.4},
+		{PhotoCount: 200, Preset: "standard", ActualMinutes: float64(base.MinMinutes+base.MaxMinutes) * 0.5 * 1.45},
+		{PhotoCount: 200, Preset: "standard", ActualMinutes: float64(base.MinMinutes+base.MaxMinutes) * 0.5 * 1.35},
+	}
+	cal := Estimate(in, hw, 15, samples)
+	if cal.CalibratedSamples != 3 {
+		t.Fatalf("expected 3 calibrated samples, got %d", cal.CalibratedSamples)
+	}
+	if cal.CalibrationFactor <= 1.25 || cal.MaxMinutes <= base.MaxMinutes {
+		t.Fatalf("expected calibrated duration to scale up, base=%d~%d cal=%d~%d factor=%.2f",
+			base.MinMinutes, base.MaxMinutes, cal.MinMinutes, cal.MaxMinutes, cal.CalibrationFactor)
+	}
+}
+
+func TestEstimateMeshSizeImpactsRAMAndDisk(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     false,
+	}
+	base := Estimate(Input{
+		PhotoCount:    200,
+		Preset:        "standard",
+		CustomOptions: map[string]any{"mesh-size": 300000},
+	}, hw, 15, nil)
+	largeMesh := Estimate(Input{
+		PhotoCount:    200,
+		Preset:        "standard",
+		CustomOptions: map[string]any{"mesh-size": 1500000},
+	}, hw, 15, nil)
+	if largeMesh.RamPeakMaxGB <= base.RamPeakMaxGB {
+		t.Fatalf("expected larger mesh-size to increase peak RAM: base=%.1f, large=%.1f", base.RamPeakMaxGB, largeMesh.RamPeakMaxGB)
+	}
+	if largeMesh.DiskMaxGB <= base.DiskMaxGB {
+		t.Fatalf("expected larger mesh-size to increase disk footprint: base=%.1f, large=%.1f", base.DiskMaxGB, largeMesh.DiskMaxGB)
+	}
+	if largeMesh.MaxMinutes <= base.MaxMinutes {
+		t.Fatalf("expected larger mesh-size to increase duration: base=%d, large=%d", base.MaxMinutes, largeMesh.MaxMinutes)
+	}
+}
+
+func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     false,
+	}
+
+	fastBase := Estimate(Input{PhotoCount: 463, Preset: "fast"}, hw, 15, nil)
+	tex4096 := Estimate(Input{
+		PhotoCount:    463,
+		Preset:        "fast",
+		CustomOptions: map[string]any{"3d-tiles-max-texture-size": 4096},
+	}, hw, 15, nil)
+	if tex4096.MaxMinutes <= fastBase.MaxMinutes || tex4096.RamPeakMaxGB <= fastBase.RamPeakMaxGB || tex4096.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected 4096 texture to increase time/RAM/disk: base=%+v tex4096=%+v", fastBase, tex4096)
+	}
+
+	leaf32 := Estimate(Input{
+		PhotoCount:    463,
+		Preset:        "fast",
+		CustomOptions: map[string]any{"3d-tiles-leaf": 32},
+	}, hw, 15, nil)
+	if leaf32.MaxMinutes <= fastBase.MaxMinutes || leaf32.RamPeakMaxGB <= fastBase.RamPeakMaxGB || leaf32.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected 32m leaf to increase time/RAM/disk vs 64m: base=%+v leaf32=%+v", fastBase, leaf32)
+	}
+
+	finest9 := Estimate(Input{
+		PhotoCount:    463,
+		Preset:        "fast",
+		CustomOptions: map[string]any{"3d-tiles-max-finest": 9},
+	}, hw, 15, nil)
+	if finest9.MaxMinutes <= fastBase.MaxMinutes || finest9.RamPeakMaxGB <= fastBase.RamPeakMaxGB || finest9.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected higher max-finest to increase time/RAM/disk: base=%+v finest9=%+v", fastBase, finest9)
+	}
+
+	stdBase := Estimate(Input{PhotoCount: 463, Preset: "standard"}, hw, 15, nil)
+	ortho2cm := Estimate(Input{
+		PhotoCount:    463,
+		Preset:        "standard",
+		CustomOptions: map[string]any{"orthophoto-resolution": 2, "dem-resolution": 2},
+	}, hw, 15, nil)
+	if ortho2cm.MaxMinutes <= stdBase.MaxMinutes || ortho2cm.RamPeakMaxGB <= stdBase.RamPeakMaxGB || ortho2cm.DiskMaxGB <= stdBase.DiskMaxGB {
+		t.Fatalf("expected 2cm ortho/DEM to increase time/RAM/disk vs 5cm: base=%+v ortho2cm=%+v", stdBase, ortho2cm)
+	}
+}
+
+func TestEstimateFastLargeSceneNoOverDiscount(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 31.3,
+		HasGPU:     false,
+	}
+	est := Estimate(Input{PhotoCount: 978, Preset: "fast"}, hw, 15, nil)
+	if est.MinMinutes < 40 {
+		t.Fatalf("expected 978-photo fast CPU estimate >= 40m (avoid multiplicative over-discount), got %d~%dm", est.MinMinutes, est.MaxMinutes)
+	}
+	if est.RamPeakMinGB < 13.5 {
+		t.Fatalf("expected 978-photo fast RAM floor >= 13.5 GB, got %.1f~%.1f GB", est.RamPeakMinGB, est.RamPeakMaxGB)
+	}
+}
+
+func TestEstimateParallelQueueRAMBudget(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   18,
+		TotalRAMGB: 31.3,
+		HasGPU:     false,
+	}
+	single := Estimate(Input{PhotoCount: 978, Preset: "fast", ParallelTasks: 1}, hw, 10, nil)
+	dual := Estimate(Input{PhotoCount: 978, Preset: "fast", ParallelTasks: 2}, hw, 9, nil)
+	// Calibrated on 974-photo fast run where texrecon alone hit 21.7 GB WS / 33.9 GB commit on 31.3 GB host.
+	if single.RamRisk != "warn" {
+		t.Fatalf("expected single-queue 978 fast on 31.3GB to be warn, got %s (max=%.1f)", single.RamRisk, single.RamPeakMaxGB)
+	}
+	if dual.RamRisk != "danger" {
+		t.Fatalf("expected dual-queue 978 fast on 31.3GB (budget 15.65GB/task) to be danger, got %s (max=%.1f)", dual.RamRisk, dual.RamPeakMaxGB)
+	}
+}

@@ -66,9 +66,9 @@ func TestStoreLoadSaveAndValidation(t *testing.T) {
 }
 
 func TestResolveResourcePlan(t *testing.T) {
-	// 1. Laptop (18 threads, 32 GB) in full auto -> queue 1, 16 threads, ktx2 12
+	// 1. Laptop (18 threads, 32 GB) in full auto -> queue 1, 16 threads, ktx2 16 (scheme A cap 24)
 	laptop := ResolveResourcePlan(AppConfig{}, HardwareProfile{CPUCores: 18, TotalRAMGB: 32})
-	if laptop.EffectiveParallelQueue != 1 || laptop.EffectiveMaxConcurrency != 16 || laptop.EffectiveKtx2Threads != 12 {
+	if laptop.EffectiveParallelQueue != 1 || laptop.EffectiveMaxConcurrency != 16 || laptop.EffectiveKtx2Threads != 16 {
 		t.Fatalf("unexpected laptop plan: %+v", laptop)
 	}
 	if laptop.MaxAllowedQueue != 2 || laptop.MaxAllowedThreads != 18 {
@@ -81,13 +81,19 @@ func TestResolveResourcePlan(t *testing.T) {
 		t.Fatalf("expected hardware clamping + warning on laptop, got %+v", clamped)
 	}
 
-	// 3. Super workstation (128 threads, 512 GB) in full auto -> queue 3, capped at 24 threads per task
+	// 3. Super workstation (128 threads, 512 GB) in full auto -> queue 3, capped at 24 threads & ktx2 24
 	server := ResolveResourcePlan(AppConfig{}, HardwareProfile{CPUCores: 128, TotalRAMGB: 512})
-	if server.EffectiveParallelQueue != 3 || server.EffectiveMaxConcurrency != 24 || server.EffectiveKtx2Threads != 12 {
+	if server.EffectiveParallelQueue != 3 || server.EffectiveMaxConcurrency != 24 || server.EffectiveKtx2Threads != 24 {
 		t.Fatalf("unexpected server plan: %+v", server)
 	}
 
-	// 4. DetectHardware sanity check
+	// 4. Explicit Ktx2Threads override is preserved even when auto threads is enabled
+	override := ResolveResourcePlan(AppConfig{Ktx2Threads: 8}, HardwareProfile{CPUCores: 18, TotalRAMGB: 32})
+	if override.EffectiveKtx2Threads != 8 {
+		t.Fatalf("expected explicit Ktx2Threads=8 to be preserved, got %+v", override)
+	}
+
+	// 5. DetectHardware sanity check
 	hw := DetectHardware()
 	if hw.CPUCores < 1 {
 		t.Fatalf("invalid CPUCores: %+v", hw)

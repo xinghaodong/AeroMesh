@@ -1,0 +1,77 @@
+package tasks
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCleanupIntermediateArtifacts(t *testing.T) {
+	dir := t.TempDir()
+
+	// Deliverables & metadata that MUST survive
+	mustKeep := []string{
+		filepath.Join("3d_tiles", "model", "tileset.json"),
+		filepath.Join("odm_dem", "dsm.tif"),
+		filepath.Join("odm_dem", "dtm.tif"),
+		filepath.Join("odm_orthophoto", "odm_orthophoto.tif"),
+		filepath.Join("terrain_tiles", "dtm", "layer.json"),
+		filepath.Join("odm_report", "report.pdf"),
+		"task_output.txt",
+		"benchmark.txt",
+		"options.json",
+	}
+	for _, rel := range mustKeep {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Intermediates that MUST be deleted
+	mustRemove := []string{
+		filepath.Join("opensfm", "undistorted", "images", "a.jpg"),
+		filepath.Join("images", "a.jpg"),
+		filepath.Join("odm_meshing", "odm_mesh.ply"),
+		filepath.Join("odm_texturing", "model.obj"),
+		filepath.Join("odm_texturing_25d", "model.obj"),
+		filepath.Join("odm_filterpoints", "point_cloud.ply"),
+		filepath.Join("submodels", "submodel_0000", "3d_tiles", "model", "tileset.json"),
+		"all.zip",
+	}
+	for _, rel := range mustRemove {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := CleanupIntermediateArtifacts(dir)
+	if err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+	if len(res.RemovedEntries) != 8 || res.ReclaimedBytes != 80 {
+		t.Fatalf("unexpected cleanup result: %+v", res)
+	}
+
+	for _, rel := range mustKeep {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Fatalf("expected kept file %s to exist: %v", rel, err)
+		}
+	}
+	for _, rel := range mustRemove {
+		top := filepath.Join(dir, filepath.Dir(rel))
+		if filepath.Dir(rel) == "." {
+			top = filepath.Join(dir, rel)
+		}
+		if _, err := os.Stat(top); !os.IsNotExist(err) {
+			t.Fatalf("expected intermediate %s to be removed", rel)
+		}
+	}
+}

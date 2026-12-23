@@ -28,7 +28,7 @@ import {
   SwitchEngineVersion,
   BrowseArchiveFile
 } from '../../bindings/aeromesh/app'
-import { Events } from '@wailsio/runtime'
+import { Call, Events, Window } from '@wailsio/runtime'
 
 export const useAppStore = defineStore('aeromesh', () => {
   const savedTheme = localStorage.getItem('aeromesh-theme')
@@ -48,6 +48,7 @@ export const useAppStore = defineStore('aeromesh', () => {
   const switchingEngineVersion = ref('')
   const showNewTask = ref(false)
   const newTaskError = ref('')
+  const droppedFolderEvent = ref(null)
   const optionsCatalog = ref(null)
   const showSettings = ref(false)
   const settingsError = ref('')
@@ -194,6 +195,15 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
   }
 
+  async function estimateTask(photoCount, preset, customOptions = null) {
+    if (!photoCount || photoCount <= 0) return null
+    try {
+      return (await Call.ByName('main.App.EstimateTask', photoCount, preset || 'standard', customOptions || {})) || null
+    } catch {
+      return null
+    }
+  }
+
   async function enqueueTask(name, photoDir, preset, customOptions = null) {
     newTaskError.value = ''
     if (!photoDir.trim()) {
@@ -279,6 +289,7 @@ export const useAppStore = defineStore('aeromesh', () => {
       return
     }
     if (selectedTaskId.value) {
+      delete pendingTaskLogs[selectedTaskId.value]
       await ClearTaskLogs(selectedTaskId.value)
       taskLogsMap.value = { ...taskLogsMap.value, [selectedTaskId.value]: [] }
     }
@@ -388,6 +399,25 @@ export const useAppStore = defineStore('aeromesh', () => {
     return appUpdateResult.value
   }
 
+  const pendingTaskLogs = Object.create(null)
+  let logFlushTimer = null
+
+  function flushPendingTaskLogs() {
+    logFlushTimer = null
+    const ids = Object.keys(pendingTaskLogs)
+    if (ids.length === 0) return
+    const nextMap = { ...taskLogsMap.value }
+    for (const id of ids) {
+      const incoming = pendingTaskLogs[id]
+      delete pendingTaskLogs[id]
+      if (!incoming || incoming.length === 0) continue
+      const existing = nextMap[id] || []
+      const merged = existing.concat(incoming)
+      nextMap[id] = merged.length > 1000 ? merged.slice(-1000) : merged
+    }
+    taskLogsMap.value = nextMap
+  }
+
   async function init() {
     applyThemeAttr()
     await refreshAll()
@@ -416,10 +446,19 @@ export const useAppStore = defineStore('aeromesh', () => {
       })
       Events.On('task:logs', (ev) => {
         const payload = ev?.data
-        if (!payload?.taskId || !Array.isArray(payload?.lines)) return
-        const existing = taskLogsMap.value[payload.taskId] || []
-        const merged = existing.concat(payload.lines).slice(-1000)
-        taskLogsMap.value = { ...taskLogsMap.value, [payload.taskId]: merged }
+        if (!payload?.taskId || !Array.isArray(payload?.lines) || payload.lines.length === 0) return
+        const id = payload.taskId
+        if (!pendingTaskLogs[id]) {
+          pendingTaskLogs[id] = payload.lines.slice()
+        } else {
+          pendingTaskLogs[id].push(...payload.lines)
+          if (pendingTaskLogs[id].length > 1000) {
+            pendingTaskLogs[id] = pendingTaskLogs[id].slice(-1000)
+          }
+        }
+        if (!logFlushTimer) {
+          logFlushTimer = setTimeout(flushPendingTaskLogs, 180)
+        }
       })
       Events.On('task:focus', (ev) => {
         const taskId = ev?.data
@@ -452,6 +491,15 @@ export const useAppStore = defineStore('aeromesh', () => {
         updaterMode.value = ''
         updaterError.value = String(msg || '引擎安装失败')
       })
+      void Window
+      Events.On('files:dropped', (ev) => {
+        const data = ev?.data || {}
+        if (data.dir) {
+          droppedFolderEvent.value = { dir: String(data.dir), count: Number(data.count || 0), ts: Date.now() }
+          newTaskError.value = ''
+          showNewTask.value = true
+        }
+      })
     } catch {
       // Browser-only mode fallback
     }
@@ -476,6 +524,7 @@ export const useAppStore = defineStore('aeromesh', () => {
     switchingEngineVersion,
     showNewTask,
     newTaskError,
+    droppedFolderEvent,
     optionsCatalog,
     showSettings,
     settingsError,
@@ -496,6 +545,7 @@ export const useAppStore = defineStore('aeromesh', () => {
     saveSettings,
     loadOptionsCatalog,
     countPhotosInDir,
+    estimateTask,
     enqueueTask,
     cancelTask,
     removeTask,

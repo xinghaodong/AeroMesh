@@ -180,13 +180,16 @@ func (m *Manager) executeDirectJob(job directJob) {
 	if logFile != nil {
 		defer logFile.Close()
 	}
+	uiLimiter := newUILogLimiter()
 	writeLog := func(line string) {
 		if logFile != nil {
 			logMu.Lock()
 			_, _ = logFile.WriteString(line + "\n")
 			logMu.Unlock()
 		}
-		m.appendLog(job.taskID, line)
+		if uiLimiter.Allow(line) {
+			m.appendLog(job.taskID, line)
+		}
 	}
 
 	linked, copied, err := prepareTaskImages(ctx, imagesDir, job.images, func(done, total int) {
@@ -211,6 +214,9 @@ func (m *Manager) executeDirectJob(job directJob) {
 	m.mu.Lock()
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
 		cur.Status = StateRunning
+		if cur.StartedAt == 0 {
+			cur.StartedAt = time.Now().UnixMilli()
+		}
 		cur.Stage = "启动重建引擎"
 		cur.UploadDone = len(job.images)
 		_ = m.saveLocked()
@@ -228,6 +234,9 @@ func (m *Manager) executeDirectJob(job directJob) {
 		if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning {
 			if upd.Stage != "" && upd.Stage != cur.Stage {
 				cur.Stage = upd.Stage
+				if !strings.Contains(cur.Stage, "稠密点云重建") {
+					cur.StageDetail = ""
+				}
 				stageOrSubChanged = true
 			}
 			if upd.IsSplit != cur.IsSplit || upd.SubmodelIndex != cur.SubmodelIndex || upd.SubmodelTotal != cur.SubmodelTotal || upd.ProgressIndeterminate != cur.ProgressIndeterminate {
@@ -256,7 +265,50 @@ func (m *Manager) executeDirectJob(job directJob) {
 		}
 	}
 
+	probeDone := make(chan struct{})
+	go func() {
+		probe := newDepthmapProbe(taskDir, len(job.images))
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-probeDone:
+				return
+			case <-ticker.C:
+				m.mu.RLock()
+				cur, exists := m.tasks[job.taskID]
+				active := exists && cur.Status == StateRunning && strings.Contains(cur.Stage, "稠密点云重建")
+				isSplit := false
+				subIdx := 0
+				prevDetail := ""
+				if exists {
+					isSplit = cur.IsSplit
+					subIdx = cur.SubmodelIndex
+					prevDetail = cur.StageDetail
+				}
+				m.mu.RUnlock()
+
+				if !active {
+					continue
+				}
+				detail := probe.Poll(isSplit, subIdx)
+				if detail == prevDetail {
+					continue
+				}
+				m.mu.Lock()
+				if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning && strings.Contains(cur.Stage, "稠密点云重建") {
+					cur.StageDetail = detail
+				}
+				m.mu.Unlock()
+				m.notifyChange()
+			}
+		}
+	}()
+
 	runErr := job.runner.RunTask(ctx, job.nodeUUID, m.dataDir, job.options, job.ktx2Threads, writeLog, onProgress)
+	close(probeDone)
 	if runErr != nil {
 		m.finishDirectFailure(job.taskID, runErr)
 		return
@@ -265,6 +317,7 @@ func (m *Manager) executeDirectJob(job directJob) {
 	m.mu.Lock()
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status == StateRunning && cur.IsSplit {
 		cur.Stage = "合并分块 3D Tiles"
+		cur.StageDetail = ""
 		cur.ProgressIndeterminate = false
 		if cur.Progress < 99 {
 			cur.Progress = 99
@@ -279,11 +332,18 @@ func (m *Manager) executeDirectJob(job directJob) {
 		writeLog(fmt.Sprintf("[AeroMesh] 已自动合并 %d 个分块子模型的 3D Tiles（硬链接 %d / 拷贝 %d，共 %d 个根节点）", res.SubmodelCount, res.LinkedFiles, res.CopiedFiles, res.ChildCount))
 	}
 
+	if cres, cerr := CleanupIntermediateArtifacts(taskDir); cerr != nil {
+		writeLog(fmt.Sprintf("[AeroMesh][WARN] 自动清理中间缓存部分失败：%v", cerr))
+	} else if len(cres.RemovedEntries) > 0 {
+		writeLog(fmt.Sprintf("[AeroMesh] 已自动清理 %d 项中间缓存，释放 %s 磁盘空间", len(cres.RemovedEntries), formatBytesGB(cres.ReclaimedBytes)))
+	}
+
 	m.mu.Lock()
 	if cur, exists := m.tasks[job.taskID]; exists && cur.Status != StateCanceled {
 		cur.Status = StateCompleted
 		cur.Progress = 100
 		cur.Stage = ""
+		cur.StageDetail = ""
 		cur.SubmodelProgress = 0
 		cur.ProgressIndeterminate = false
 		cur.FinishedAt = time.Now().UnixMilli()
@@ -292,6 +352,7 @@ func (m *Manager) executeDirectJob(job directJob) {
 	}
 	m.mu.Unlock()
 	writeLog("[AeroMesh] 三维重建已完成")
+	m.flushTaskLogs(job.taskID)
 	m.notifyChange()
 }
 
@@ -305,6 +366,7 @@ func (m *Manager) finishDirectFailure(taskID string, err error) {
 			cur.Status = StateFailed
 			cur.Error = err.Error()
 		}
+		cur.StageDetail = ""
 		cur.ProgressIndeterminate = false
 		cur.FinishedAt = time.Now().UnixMilli()
 		m.refreshArtifactsLocked(cur)
@@ -314,23 +376,26 @@ func (m *Manager) finishDirectFailure(taskID string, err error) {
 	if !errors.Is(err, context.Canceled) {
 		m.appendLog(taskID, "[ERROR] "+err.Error())
 	}
+	m.flushTaskLogs(taskID)
 	m.notifyChange()
 }
 
 func prepareTaskImages(ctx context.Context, imagesDir string, images []string, onProgress func(done, total int)) (linked, copied int, err error) {
 	total := len(images)
+	usedNames := make(map[string]struct{}, total)
 	for i, src := range images {
 		if err := ctx.Err(); err != nil {
 			return linked, copied, err
 		}
-		dst := filepath.Join(imagesDir, filepath.Base(src))
+		targetName := uniqueImageFilename(src, usedNames)
+		dst := filepath.Join(imagesDir, targetName)
 		if _, statErr := os.Stat(dst); statErr == nil {
 			linked++
 		} else if lerr := os.Link(src, dst); lerr == nil {
 			linked++
 		} else {
 			if cerr := copySingleFile(src, dst); cerr != nil {
-				return linked, copied, fmt.Errorf("导入照片 %s 失败: %w", filepath.Base(src), cerr)
+				return linked, copied, fmt.Errorf("导入照片 %s 失败: %w", targetName, cerr)
 			}
 			copied++
 		}
@@ -339,6 +404,42 @@ func prepareTaskImages(ctx context.Context, imagesDir string, images []string, o
 		}
 	}
 	return linked, copied, nil
+}
+
+func sanitizeASCIIFilename(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return strings.Trim(b.String(), "._")
+}
+
+func uniqueImageFilename(src string, used map[string]struct{}) string {
+	base := filepath.Base(src)
+	ext := strings.ToLower(filepath.Ext(base))
+	stem := sanitizeASCIIFilename(strings.TrimSuffix(base, filepath.Ext(base)))
+	if stem == "" {
+		stem = "img"
+	}
+	cand := stem + ext
+	key := strings.ToLower(cand)
+	if _, exists := used[key]; !exists {
+		used[key] = struct{}{}
+		return cand
+	}
+	for n := 2; ; n++ {
+		cand = fmt.Sprintf("%s_%d%s", stem, n, ext)
+		ckey := strings.ToLower(cand)
+		if _, exists := used[ckey]; !exists {
+			used[ckey] = struct{}{}
+			return cand
+		}
+	}
 }
 
 func copySingleFile(src, dst string) error {

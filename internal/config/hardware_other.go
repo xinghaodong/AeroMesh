@@ -28,3 +28,7 @@ func detectTotalRAMBytes() uint64 {
 	}
 	return 0
 }
+
+func detectNvidiaGPU() (hasGPU bool, name string, count int, vramGB float64) {
+	return false, "", 0, 0
+}

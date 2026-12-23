@@ -303,6 +303,13 @@ export class TaskRecord {
         if (/** @type {any} */(false)) {
             /**
              * @member
+             * @type {string | undefined}
+             */
+            this["stageDetail"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
              * @type {boolean | undefined}
              */
             this["isSplit"] = undefined;
@@ -362,6 +369,13 @@ export class TaskRecord {
              * @type {number}
              */
             this["createdAt"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["startedAt"] = undefined;
         }
         if (/** @type {any} */(false)) {
             /**
@@ -457,10 +471,10 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
-        const $$createField28_0 = $$createType5;
+        const $$createField30_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("customOptions" in $$parsedSource) {
-            $$parsedSource["customOptions"] = $$createField28_0($$parsedSource["customOptions"]);
+            $$parsedSource["customOptions"] = $$createField30_0($$parsedSource["customOptions"]);
         }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }

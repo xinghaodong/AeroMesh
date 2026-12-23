@@ -16,6 +16,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as engine$0 from "./internal/engine/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as estimator$0 from "./internal/estimator/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as tasks$0 from "./internal/tasks/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -130,13 +133,27 @@ export function EnqueueTaskWithOptions(taskName, photoDir, preset, customOptions
 }
 
 /**
+ * EstimateTask computes expected duration, peak RAM/VRAM, disk usage, and output list
+ * for a candidate job, calibrated against completed local task history.
+ * @param {number} photoCount
+ * @param {string} preset
+ * @param {{ [_ in string]?: any }} customOptions
+ * @returns {$CancellablePromise<estimator$0.TaskEstimate>}
+ */
+export function EstimateTask(photoCount, preset, customOptions) {
+    return $Call.ByID(251021878, photoCount, preset, customOptions).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType4($result);
+    }));
+}
+
+/**
  * FetchEngineManifest retrieves and validates a remote engine-manifest.json.
  * @param {string} manifestURL
  * @returns {$CancellablePromise<updater$0.EngineManifest>}
  */
 export function FetchEngineManifest(manifestURL) {
     return $Call.ByID(805821108, manifestURL).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType4($result);
+        return $$createType5($result);
     }));
 }
 
@@ -166,7 +183,7 @@ export function GetEngineVersions() {
  */
 export function GetOptionsCatalog() {
     return $Call.ByID(2571779590).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType6($result);
     }));
 }
 
@@ -176,7 +193,7 @@ export function GetOptionsCatalog() {
  */
 export function GetOverview() {
     return $Call.ByID(3630548360).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -187,7 +204,7 @@ export function GetOverview() {
  */
 export function GetTaskLogs(taskID) {
     return $Call.ByID(3316401101, taskID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
     }));
 }
 
@@ -198,7 +215,7 @@ export function GetTaskLogs(taskID) {
  */
 export function ImportLocalEngineZip(zipPath) {
     return $Call.ByID(4133003504, zipPath).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType9($result);
     }));
 }
 
@@ -217,7 +234,7 @@ export function InstallVCRedist(installerPath) {
  */
 export function ListTasks() {
     return $Call.ByID(3109076673).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType9($result);
+        return $$createType10($result);
     }));
 }
 
@@ -261,7 +278,7 @@ export function RemoveTask(taskID, deleteFiles) {
  */
 export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove) {
     return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -272,7 +289,7 @@ export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency,
  */
 export function StartEngine() {
     return $Call.ByID(2191237769).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType11($result);
     }));
 }
 
@@ -291,7 +308,7 @@ export function StartEngineOnlineInstall(manifestURL) {
  */
 export function StopEngine() {
     return $Call.ByID(2525334883).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType11($result);
     }));
 }
 
@@ -302,7 +319,7 @@ export function StopEngine() {
  */
 export function SwitchEngineVersion(version) {
     return $Call.ByID(1604649801, version).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -311,10 +328,11 @@ const $$createType0 = updater$0.AppUpdateCheck.createFrom;
 const $$createType1 = engine$0.InstalledVersion.createFrom;
 const $$createType2 = $Create.Array($$createType1);
 const $$createType3 = tasks$0.TaskRecord.createFrom;
-const $$createType4 = updater$0.EngineManifest.createFrom;
-const $$createType5 = tasks$0.OptionsCatalogResponse.createFrom;
-const $$createType6 = $models.AppOverview.createFrom;
-const $$createType7 = $Create.Array($Create.Any);
-const $$createType8 = updater$0.InstallResult.createFrom;
-const $$createType9 = $Create.Array($$createType3);
-const $$createType10 = engine$0.Status.createFrom;
+const $$createType4 = estimator$0.TaskEstimate.createFrom;
+const $$createType5 = updater$0.EngineManifest.createFrom;
+const $$createType6 = tasks$0.OptionsCatalogResponse.createFrom;
+const $$createType7 = $models.AppOverview.createFrom;
+const $$createType8 = $Create.Array($Create.Any);
+const $$createType9 = updater$0.InstallResult.createFrom;
+const $$createType10 = $Create.Array($$createType3);
+const $$createType11 = engine$0.Status.createFrom;

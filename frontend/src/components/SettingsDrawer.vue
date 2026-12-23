@@ -15,6 +15,27 @@ const editDeleteOutputOnRemove = ref(false)
 
 const maxAllowedQueue = computed(() => store.overview?.plan?.maxAllowedQueue || 2)
 const maxAllowedThreads = computed(() => store.overview?.plan?.maxAllowedThreads || 16)
+const hostCpuCores = computed(() => store.overview?.plan?.hardware?.cpuCores || maxAllowedThreads.value)
+
+const draftEffectiveQueue = computed(() => {
+  if (editAutoQueue.value) return store.overview?.plan?.effectiveParallelQueue || 1
+  const raw = Math.round(Number(editParallelQueue.value) || 1)
+  return Math.min(maxAllowedQueue.value, Math.max(1, raw))
+})
+
+const perTaskThreadCap = computed(() => {
+  return Math.min(maxAllowedThreads.value, Math.max(1, Math.floor(hostCpuCores.value / draftEffectiveQueue.value)))
+})
+
+const draftOvercommitError = computed(() => {
+  if (editAutoThreads.value) return ''
+  const t = Math.round(Number(editMaxConcurrency.value) || 1)
+  const total = draftEffectiveQueue.value * t
+  if (total > hostCpuCores.value) {
+    return `当前设置 ${draftEffectiveQueue.value} 并发 × ${t} 线程 = ${total} 线程，已超出本机 ${hostCpuCores.value} 线程上限（${draftEffectiveQueue.value} 并发时单任务最多设 ${perTaskThreadCap.value} 线程），请调低线程数或开启自动分配。`
+  }
+  return ''
+})
 
 function syncFromOverview() {
   const ov = store.overview
@@ -42,6 +63,7 @@ async function pickDir(which) {
 }
 
 async function handleSave() {
+  if (draftOvercommitError.value) return
   const rawQ = Number(editParallelQueue.value)
   const rawT = Number(editMaxConcurrency.value)
   const pq = editAutoQueue.value ? 0 : Math.min(maxAllowedQueue.value, Math.max(1, Math.round(Number.isFinite(rawQ) ? rawQ : 1)))
@@ -58,7 +80,11 @@ async function handleSave() {
         <div class="am-row-desc" style="margin-top: 4px">{{ store.overview.plan.summary }}</div>
       </div>
 
-      <n-alert v-if="store.overview?.plan?.warning" type="warning" :bordered="false" style="margin-bottom: 12px">
+      <n-alert v-if="draftOvercommitError" type="error" :bordered="false" style="margin-bottom: 12px">
+        {{ draftOvercommitError }}
+      </n-alert>
+
+      <n-alert v-else-if="store.overview?.plan?.warning" type="warning" :bordered="false" style="margin-bottom: 12px">
         {{ store.overview.plan.warning }}
       </n-alert>
 
@@ -106,7 +132,7 @@ async function handleSave() {
         <div class="am-form-row">
           <div class="am-row-label">
             <div class="am-row-title">单任务计算线程数</div>
-            <div class="am-row-desc">自动按核数÷并发数计算（本机上限 {{ maxAllowedThreads }}）</div>
+            <div class="am-row-desc">自动按核数÷并发数计算（{{ draftEffectiveQueue }} 并发时单任务上限 {{ perTaskThreadCap }}）</div>
           </div>
           <div class="am-row-control am-row-end" style="gap: 8px; align-items: center">
             <span class="am-small am-secondary">自动</span>
@@ -143,6 +169,7 @@ async function handleSave() {
       <button
         type="button"
         class="am-pill-btn solid-accent"
+        :disabled="Boolean(draftOvercommitError)"
         style="width: 100%; justify-content: center; margin-top: 14px; height: 32px"
         @click="handleSave"
       >

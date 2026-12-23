@@ -52,7 +52,12 @@ func main() {
 		MinWidth:         980,
 		MinHeight:        660,
 		BackgroundColour: application.NewRGB(28, 28, 30),
+		EnableFileDrop:   true,
 		URL:              "/",
+	})
+
+	mainWindow.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		appService.handleFilesDropped(e.Context().DroppedFiles())
 	})
 
 	var trayHintShown atomic.Bool

@@ -10,10 +10,14 @@ import (
 	"runtime"
 )
 
-// HardwareProfile describes host CPU logical threads and physical memory capacity.
+// HardwareProfile describes host CPU logical threads, physical memory, and optional NVIDIA GPU.
 type HardwareProfile struct {
 	CPUCores   int     `json:"cpuCores"`
 	TotalRAMGB float64 `json:"totalRamGb"`
+	HasGPU     bool    `json:"hasGpu"`
+	GPUName    string  `json:"gpuName,omitempty"`
+	GPUCount   int     `json:"gpuCount,omitempty"`
+	GPUVRAMGB  float64 `json:"gpuVramGb,omitempty"`
 }
 
 // ResourcePlan holds resolved concurrency and thread limits derived from config and hardware.
@@ -30,7 +34,7 @@ type ResourcePlan struct {
 	Summary                 string          `json:"summary"`
 }
 
-// DetectHardware reads host logical CPU count and physical RAM.
+// DetectHardware reads host logical CPU count, physical RAM, and NVIDIA GPU metadata.
 func DetectHardware() HardwareProfile {
 	cores := runtime.NumCPU()
 	if cores < 1 {
@@ -38,9 +42,14 @@ func DetectHardware() HardwareProfile {
 	}
 	ramBytes := detectTotalRAMBytes()
 	ramGB := math.Round((float64(ramBytes)/(1024*1024*1024))*10) / 10
+	hasGPU, gpuName, gpuCount, gpuVRAMGB := detectNvidiaGPU()
 	return HardwareProfile{
 		CPUCores:   cores,
 		TotalRAMGB: ramGB,
+		HasGPU:     hasGPU,
+		GPUName:    gpuName,
+		GPUCount:   gpuCount,
+		GPUVRAMGB:  gpuVRAMGB,
 	}
 }
 
@@ -135,13 +144,20 @@ func ResolveResourcePlan(cfg AppConfig, hw HardwareProfile) ResourcePlan {
 	}
 
 	ktx2 := cfg.Ktx2Threads
-	if ktx2 <= 0 || autoThreads {
+	if ktx2 <= 0 {
 		ktx2 = threads
-		if ktx2 > 12 {
-			ktx2 = 12
+		if ktx2 > 24 {
+			ktx2 = 24
 		}
 		if ktx2 < 2 {
 			ktx2 = 2
+		}
+	} else {
+		if ktx2 > 32 {
+			ktx2 = 32
+		}
+		if ktx2 < 1 {
+			ktx2 = 1
 		}
 	}
 

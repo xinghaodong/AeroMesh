@@ -47,6 +47,7 @@ type TaskRecord struct {
 	Status                TaskState      `json:"status"`
 	Progress              float64        `json:"progress"`
 	Stage                 string         `json:"stage,omitempty"`
+	StageDetail           string         `json:"stageDetail,omitempty"`
 	IsSplit               bool           `json:"isSplit,omitempty"`
 	SubmodelIndex         int            `json:"submodelIndex,omitempty"`
 	SubmodelTotal         int            `json:"submodelTotal,omitempty"`
@@ -56,6 +57,7 @@ type TaskRecord struct {
 	UploadTotal           int            `json:"uploadTotal"`
 	ImagesCount           int            `json:"imagesCount"`
 	CreatedAt             int64          `json:"createdAt"`
+	StartedAt             int64          `json:"startedAt,omitempty"`
 	FinishedAt            int64          `json:"finishedAt,omitempty"`
 	Error                 string         `json:"error,omitempty"`
 	OutputDir             string         `json:"outputDir,omitempty"`
@@ -94,6 +96,7 @@ type Manager struct {
 	dataDir       string
 	tasks         map[string]*TaskRecord
 	logs          map[string]*engine.RingLog
+	logPending    map[string][]string
 	cancels       map[string]context.CancelFunc
 	uploadCh      chan uploadJob
 	directQueue   []directJob
@@ -109,6 +112,7 @@ func NewManager(workDir string, sink EventSink) *Manager {
 		dataDir:     filepath.Join(filepath.Clean(workDir), "data"),
 		tasks:       make(map[string]*TaskRecord),
 		logs:        make(map[string]*engine.RingLog),
+		logPending:  make(map[string][]string),
 		cancels:     make(map[string]context.CancelFunc),
 		uploadCh:    make(chan uploadJob, 128),
 		maxParallel: 1,
@@ -116,6 +120,7 @@ func NewManager(workDir string, sink EventSink) *Manager {
 	}
 	_ = m.Reload(workDir)
 	go m.uploadWorker()
+	go m.logFlushLoop()
 	return m
 }
 
@@ -211,6 +216,7 @@ func (m *Manager) ClearLogs(taskID string) {
 	if ring := m.logs[taskID]; ring != nil {
 		ring.Clear()
 	}
+	delete(m.logPending, taskID)
 	m.mu.Unlock()
 }
 
@@ -518,6 +524,9 @@ func (m *Manager) pollTaskLoop(ctx context.Context, cancel context.CancelFunc, t
 				cur.Status = StateQueued
 			case 20:
 				cur.Status = StateRunning
+				if cur.StartedAt == 0 {
+					cur.StartedAt = time.Now().UnixMilli()
+				}
 			case 30:
 				cur.Status = StateFailed
 				cur.Error = info.Status.ErrorMessage
@@ -581,6 +590,7 @@ func (m *Manager) appendLogs(taskID string, lines []string) {
 	if len(lines) == 0 {
 		return
 	}
+	var immediate []string
 	m.mu.Lock()
 	ring := m.logs[taskID]
 	if ring == nil {
@@ -590,9 +600,60 @@ func (m *Manager) appendLogs(taskID string, lines []string) {
 	for _, ln := range lines {
 		ring.Append(ln)
 	}
+	if m.logPending == nil {
+		m.logPending = make(map[string][]string)
+	}
+	buf := append(m.logPending[taskID], lines...)
+	if len(buf) >= 80 {
+		immediate = buf
+		delete(m.logPending, taskID)
+	} else {
+		m.logPending[taskID] = buf
+	}
 	m.mu.Unlock()
 
-	if m.sink != nil {
+	if len(immediate) > 0 && m.sink != nil {
+		m.sink.OnTaskLogs(taskID, immediate)
+	}
+}
+
+func (m *Manager) logFlushLoop() {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for range ticker.C {
+		m.flushAllPendingLogs()
+	}
+}
+
+func (m *Manager) flushAllPendingLogs() {
+	if m.sink == nil {
+		return
+	}
+	m.mu.Lock()
+	if len(m.logPending) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	batch := m.logPending
+	m.logPending = make(map[string][]string)
+	m.mu.Unlock()
+
+	for id, lines := range batch {
+		if len(lines) > 0 {
+			m.sink.OnTaskLogs(id, lines)
+		}
+	}
+}
+
+func (m *Manager) flushTaskLogs(taskID string) {
+	if m.sink == nil {
+		return
+	}
+	m.mu.Lock()
+	lines := m.logPending[taskID]
+	delete(m.logPending, taskID)
+	m.mu.Unlock()
+	if len(lines) > 0 {
 		m.sink.OnTaskLogs(taskID, lines)
 	}
 }
@@ -668,6 +729,18 @@ func isActiveState(s TaskState) bool {
 	return s == StateWaiting || s == StateUploading || s == StateQueued || s == StateRunning
 }
 
+// HasRunningTask reports whether any modeling task is currently uploading or running.
+func (m *Manager) HasRunningTask() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, rec := range m.tasks {
+		if rec.Status == StateRunning || rec.Status == StateUploading {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) saveLocked() error {
 	if err := os.MkdirAll(m.workDir, 0o755); err != nil {
 		return err
@@ -700,6 +773,9 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 			{Name: "mesh-octree-depth", Value: 9},
 			{Name: "mesh-size", Value: 150000},
 			{Name: "max-concurrency", Value: maxConc},
+			{Name: "optimize-disk-space", Value: true},
+			{Name: "skip-orthophoto", Value: true},
+			{Name: "use-3dmesh", Value: true},
 			{Name: "use-exif", Value: true},
 		}
 	case "fine":
@@ -720,6 +796,7 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 			{Name: "max-concurrency", Value: maxConc},
 			{Name: "mesh-octree-depth", Value: 11},
 			{Name: "mesh-size", Value: 500000},
+			{Name: "optimize-disk-space", Value: true},
 			{Name: "orthophoto-png", Value: true},
 			{Name: "orthophoto-resolution", Value: 5},
 			{Name: "pc-classify", Value: true},
@@ -778,6 +855,7 @@ func PresetOptions(preset string, maxConc int) []nodeodx.TaskOption {
 			{Name: "max-concurrency", Value: maxConc},
 			{Name: "mesh-octree-depth", Value: 10},
 			{Name: "mesh-size", Value: 300000},
+			{Name: "optimize-disk-space", Value: true},
 			{Name: "orthophoto-png", Value: true},
 			{Name: "orthophoto-resolution", Value: 5},
 			{Name: "pc-classify", Value: true},

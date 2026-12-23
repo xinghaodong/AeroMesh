@@ -67,6 +67,25 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+body.file-drop-target-active::after {
+  content: '松开鼠标即可导入航拍照片文件夹（支持多航线子目录）';
+  position: fixed;
+  inset: 10px;
+  z-index: 9999;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--am-accent);
+  border-radius: 12px;
+  background: rgba(10, 132, 255, 0.14);
+  backdrop-filter: blur(2px);
+  color: var(--am-text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
 code,
 .am-mono {
   font-family: "SF Mono", "Cascadia Mono", "Consolas", monospace;

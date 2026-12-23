@@ -7,6 +7,7 @@ package main
 import (
 	"aeromesh/internal/config"
 	"aeromesh/internal/engine"
+	"aeromesh/internal/estimator"
 	"aeromesh/internal/nodeodx"
 	"aeromesh/internal/tasks"
 	"aeromesh/internal/terrain"
@@ -394,6 +395,24 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	nextCfg.PreventSleep = preventSleep
 	nextCfg.DeleteOutputOnRemove = deleteOutputOnRemove
 
+	candidatePlan := config.ResolveResourcePlan(nextCfg, hw)
+	if hw.CPUCores > 0 && candidatePlan.EffectiveParallelQueue*candidatePlan.EffectiveMaxConcurrency > hw.CPUCores {
+		a.mu.Unlock()
+		perTaskCap := hw.CPUCores / candidatePlan.EffectiveParallelQueue
+		if perTaskCap < 1 {
+			perTaskCap = 1
+		}
+		return a.GetOverview(), fmt.Errorf(
+			"并发总线程超限：%d 并发 × %d 线程 = %d 线程，已超出本机 %d 线程上限（%d 并发时单任务最多设 %d 线程）",
+			candidatePlan.EffectiveParallelQueue,
+			candidatePlan.EffectiveMaxConcurrency,
+			candidatePlan.EffectiveParallelQueue*candidatePlan.EffectiveMaxConcurrency,
+			hw.CPUCores,
+			candidatePlan.EffectiveParallelQueue,
+			perTaskCap,
+		)
+	}
+
 	if err := a.store.Save(nextCfg); err != nil {
 		a.mu.Unlock()
 		return a.GetOverview(), err
@@ -628,6 +647,9 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	if !rec.HasDTM && !rec.HasDSM {
 		return errors.New("该任务未产出 DTM 或 DSM 高程文件")
 	}
+	if a.tasks.HasRunningTask() {
+		return errors.New("当前有建模任务正在运行，请等待完成后再生成地形切片")
+	}
 	taskDir := strings.TrimSpace(rec.OutputDir)
 	if taskDir == "" {
 		return errors.New("任务输出目录为空")
@@ -639,18 +661,20 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 		return errors.New("该任务正在生成地形切片")
 	}
 	cfg := a.cfg
+	hw := a.hw
 	workDir := a.paths.WorkDir
 	engineRoot := engine.DiscoverEngineRoot(cfg.EnginesDir, cfg.ActiveEngine)
 	if engineRoot == "" {
 		a.mu.Unlock()
 		return errors.New("未检测到可用的便携引擎目录")
 	}
+	plan := config.ResolveResourcePlan(cfg, hw)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.terrainCancels[taskID] = cancel
 	a.mu.Unlock()
 
 	a.tasks.SetTerrainState(taskID, true, "")
-	a.tasks.AppendTaskLog(taskID, "[AeroMesh] 开始生成 Quantized-Mesh 离线地形切片...")
+	a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 开始生成 Quantized-Mesh 离线地形切片（并发进程=%d）...", plan.EffectiveMaxConcurrency))
 
 	go func() {
 		defer func() {
@@ -662,6 +686,7 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 
 		res, err := terrain.GenerateForTask(ctx, engineRoot, taskDir, terrain.GenerateOptions{
 			WorkDir: workDir,
+			Workers: plan.EffectiveMaxConcurrency,
 			Force:   force,
 			Log: func(line string) {
 				a.tasks.AppendTaskLog(taskID, line)
@@ -685,20 +710,99 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	return nil
 }
 
-func collectImages(dir string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Clean(dir))
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, e := range entries {
-		if e.IsDir() {
+// EstimateTask computes expected duration, peak RAM/VRAM, disk usage, and output list
+// for a candidate job, calibrated against completed local task history.
+func (a *App) EstimateTask(photoCount int, preset string, customOptions map[string]any) estimator.TaskEstimate {
+	a.mu.Lock()
+	cfg := a.cfg
+	hw := a.hw
+	a.mu.Unlock()
+
+	plan := config.ResolveResourcePlan(cfg, hw)
+	var history []estimator.HistorySample
+	for _, rec := range a.tasks.List() {
+		if rec.Status != tasks.StateCompleted || rec.ImagesCount <= 0 || rec.StartedAt <= 0 || rec.FinishedAt <= rec.StartedAt {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".tif" || ext == ".tiff" {
-			out = append(out, filepath.Join(dir, e.Name()))
+		durMin := float64(rec.FinishedAt-rec.StartedAt) / 60000.0
+		if durMin <= 0.2 {
+			continue
 		}
+		history = append(history, estimator.HistorySample{
+			PhotoCount:    rec.ImagesCount,
+			Preset:        rec.Preset,
+			CustomOptions: rec.CustomOptions,
+			ActualMinutes: durMin,
+		})
+	}
+	return estimator.Estimate(
+		estimator.Input{
+			PhotoCount:    photoCount,
+			Preset:        preset,
+			CustomOptions: customOptions,
+			ParallelTasks: plan.EffectiveParallelQueue,
+		},
+		hw,
+		plan.EffectiveMaxConcurrency,
+		history,
+	)
+}
+
+func (a *App) handleFilesDropped(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	var resolvedDir string
+	for _, raw := range paths {
+		p := filepath.Clean(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if info.IsDir() {
+			resolvedDir = p
+			break
+		}
+		resolvedDir = filepath.Dir(p)
+		break
+	}
+	if resolvedDir == "" {
+		return
+	}
+	count, _ := a.CountPhotosInDir(resolvedDir)
+	a.emitEvent("files:dropped", map[string]any{
+		"dir":   resolvedDir,
+		"count": count,
+	})
+}
+
+func collectImages(dir string) ([]string, error) {
+	root := filepath.Clean(dir)
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != root {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "__MACOSX" {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".tif" || ext == ".tiff" {
+			out = append(out, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	sort.Strings(out)
 	return out, nil

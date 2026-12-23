@@ -52,6 +52,8 @@ const preset = ref('standard')
 const customOptions = ref({})
 const showAdvanced = ref(false)
 const focusOption = ref('')
+const estimate = ref(null)
+let estimateTimer = null
 
 // Sliding capsule drag state
 const trackRef = ref(null)
@@ -117,7 +119,6 @@ const splitEnabled = computed(() => {
 })
 
 const overrideCount = computed(() => Object.keys(customOptions.value || {}).length)
-const suggestSplit = computed(() => photoCount.value >= 400 && !splitEnabled.value)
 
 function selectPreset(next) {
   if (preset.value === next) return
@@ -226,11 +227,48 @@ async function pickPhotoDir() {
   }
 }
 
+function scheduleEstimate() {
+  clearTimeout(estimateTimer)
+  if (!photoCount.value || photoCount.value <= 0) {
+    estimate.value = null
+    return
+  }
+  estimateTimer = setTimeout(async () => {
+    const res = await store.estimateTask(photoCount.value, preset.value, customOptions.value)
+    if (photoCount.value > 0 && res) {
+      estimate.value = res
+    }
+  }, 150)
+}
+
+watch(
+  [photoCount, preset, customOptions],
+  () => {
+    scheduleEstimate()
+  },
+  { deep: true }
+)
+
+watch(
+  () => store.droppedFolderEvent,
+  (ev) => {
+    if (!ev?.dir) return
+    photoDir.value = ev.dir
+    photoCount.value = Number(ev.count || 0)
+    scheduleEstimate()
+  }
+)
+
 watch(
   () => store.showNewTask,
   (open) => {
     if (open) {
       store.loadOptionsCatalog()
+      if (store.droppedFolderEvent?.dir && !photoDir.value) {
+        photoDir.value = store.droppedFolderEvent.dir
+        photoCount.value = Number(store.droppedFolderEvent.count || 0)
+      }
+      scheduleEstimate()
     }
   }
 )
@@ -242,12 +280,14 @@ async function submit(keepOpen) {
   photoDir.value = ''
   photoCount.value = 0
   customOptions.value = {}
+  estimate.value = null
   if (!keepOpen) {
     store.showNewTask = false
   }
 }
 
 onBeforeUnmount(() => {
+  clearTimeout(estimateTimer)
   window.removeEventListener('pointermove', onTrackPointerMove)
   window.removeEventListener('pointerup', onTrackPointerUp)
 })
@@ -260,14 +300,6 @@ onBeforeUnmount(() => {
         {{ store.newTaskError }}
       </n-alert>
 
-      <n-alert v-if="suggestSplit" type="warning" :bordered="false" style="margin-bottom: 12px">
-        <div class="am-between">
-          <span>检测到 {{ photoCount }} 张照片，建议开启分块防爆内存。</span>
-          <button type="button" class="am-pill-btn solid-accent" @click="toggleSplit(true)">
-            开启分块
-          </button>
-        </div>
-      </n-alert>
 
       <div class="am-group-card">
         <div class="am-form-row">
@@ -286,14 +318,14 @@ onBeforeUnmount(() => {
           <div class="am-row-label">
             <div class="am-row-title">航拍照片目录</div>
             <div class="am-row-desc">
-              {{ photoCount > 0 ? `已识别 ${photoCount} 张照片` : '支持 JPG / PNG / TIF' }}
+              {{ photoCount > 0 ? `已识别 ${photoCount} 张照片（含子目录）` : '支持拖入文件夹（自动扫描多航线子目录）' }}
             </div>
           </div>
           <div class="am-row-control am-path-control">
             <n-input
               v-model:value="photoDir"
               size="small"
-              placeholder="选择照片文件夹..."
+              placeholder="选择或直接拖入照片文件夹..."
               @blur="scanPhotoCount(photoDir)"
             />
             <button type="button" class="am-pill-btn" @click="pickPhotoDir">选择</button>
@@ -419,6 +451,64 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-if="estimate" class="am-group-card am-card-pad am-estimate-card" style="margin-top: 12px">
+        <div class="am-between" style="margin-bottom: 8px">
+          <span class="am-row-title">资源与耗时预估</span>
+          <span class="am-est-badge" :class="estimate.ramRisk">
+            {{ estimate.ramRiskLabel }}
+          </span>
+        </div>
+        <div class="am-est-grid">
+          <div class="am-est-item">
+            <span class="am-est-k">预计耗时</span>
+            <span class="am-est-v">{{ estimate.durationText }}</span>
+          </div>
+          <div class="am-est-item">
+            <span class="am-est-k">峰值内存</span>
+            <span class="am-est-v">
+              {{ estimate.ramPeakMinGb }}~{{ estimate.ramPeakMaxGb }} GB
+              <span v-if="estimate.hostRamGb > 0" class="am-secondary">
+                / {{ estimate.hostRamGb }} GB<template v-if="estimate.parallelTasks > 1"> ({{ estimate.parallelTasks }}并发)</template>
+              </span>
+            </span>
+          </div>
+          <div class="am-est-item">
+            <span class="am-est-k">显存参考</span>
+            <span class="am-est-v">{{ estimate.vramAdvice }}</span>
+          </div>
+          <div class="am-est-item">
+            <span class="am-est-k">预计磁盘</span>
+            <span class="am-est-v">
+              <template v-if="estimate.peakDiskMaxGb > 0">
+                峰值 {{ estimate.peakDiskMinGb }}~{{ estimate.peakDiskMaxGb }} GB
+                <span class="am-secondary">· 成品 {{ estimate.diskMinGb }}~{{ estimate.diskMaxGb }} GB</span>
+              </template>
+              <template v-else>{{ estimate.diskMinGb }}~{{ estimate.diskMaxGb }} GB</template>
+            </span>
+          </div>
+        </div>
+        <div class="am-est-meta">
+          <span>预期产出：{{ (estimate.expectedOutputs || []).join(' · ') }}</span>
+          <span v-if="estimate.hostGpu"> · 显卡 {{ estimate.hostGpu }}</span>
+          <span v-if="estimate.splitActive"> · 预计拆为 {{ estimate.estimatedSubmodels }} 个子模型</span>
+          <span v-if="estimate.calibratedSamples > 0">
+            · 已结合 {{ estimate.calibratedSamples }} 条本机历史校准（×{{ estimate.calibrationFactor }}）
+          </span>
+        </div>
+        <div v-if="estimate.advice" class="am-est-advice" :class="estimate.ramRisk">
+          <span>{{ estimate.advice }}</span>
+          <button
+            v-if="(estimate.ramRisk === 'danger' || estimate.ramRisk === 'warn') && !splitEnabled && photoCount >= 180"
+            type="button"
+            class="am-pill-btn solid-accent"
+            style="margin-left: 8px; flex-shrink: 0"
+            @click="toggleSplit(true)"
+          >
+            一键分块
+          </button>
+        </div>
+      </div>
+
       <div class="am-drawer-actions">
         <button
           type="button"
@@ -448,3 +538,73 @@ onBeforeUnmount(() => {
     v-model:overrides="customOptions"
   />
 </template>
+
+<style scoped>
+.am-est-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+.am-est-badge.safe {
+  color: #30d158;
+  background: rgba(48, 209, 88, 0.14);
+}
+.am-est-badge.warn {
+  color: #ff9f0a;
+  background: rgba(255, 159, 10, 0.16);
+}
+.am-est-badge.danger {
+  color: #ff453a;
+  background: rgba(255, 69, 58, 0.16);
+}
+.am-est-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.am-est-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.am-est-k {
+  font-size: 11px;
+  color: var(--am-text-tertiary);
+}
+.am-est-v {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--am-text-primary);
+  line-height: 1.35;
+}
+.am-est-meta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--am-border);
+  font-size: 11px;
+  color: var(--am-text-secondary);
+  line-height: 1.5;
+}
+.am-est-advice {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.am-est-advice.warn {
+  color: #ff9f0a;
+  background: rgba(255, 159, 10, 0.12);
+}
+.am-est-advice.danger {
+  color: #ff6961;
+  background: rgba(255, 69, 58, 0.13);
+}
+</style>
