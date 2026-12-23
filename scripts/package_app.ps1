@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # AeroMesh Client App Distribution Packager (Windows PowerShell)
 # 1. Optionally runs `wails3 build` (unless -SkipBuild is set).
 # 2. Copies bin\aeromesh.exe -> dist-app\aeromesh-windows-amd64-<Version>.exe.

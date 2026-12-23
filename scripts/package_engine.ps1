@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # AeroMesh Engine Distribution Packager (Windows PowerShell)
 # 1. Pre-package self-checks (patches, libktx, Obj2Tiles --help, terrain venv).
 #    Fails immediately if any check fails.
