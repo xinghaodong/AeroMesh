@@ -205,4 +205,21 @@ func TestFetchAppManifestAndVersionCompare(t *testing.T) {
 	if same.HasUpdate {
 		t.Fatalf("expected no update when versions equal")
 	}
+
+	if !IsNewerVersion("0.1.0", "0.1.0-dev") {
+		t.Fatalf("expected stable 0.1.0 to be newer than 0.1.0-dev")
+	}
+	if IsNewerVersion("0.1.0-dev", "0.1.0") {
+		t.Fatalf("expected 0.1.0-dev not to be newer than stable 0.1.0")
+	}
+
+	engSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"3.8.7-aeromesh.4","engineType":"odx","urls":[]}`))
+	}))
+	defer engSrv.Close()
+
+	wrongKind := FetchAppManifest(context.Background(), "0.1.0-dev", engSrv.URL)
+	if wrongKind.HasUpdate || !strings.Contains(wrongKind.OfflineOrError, "engine-manifest.json") {
+		t.Fatalf("expected engine-manifest guard error, got %+v", wrongKind)
+	}
 }

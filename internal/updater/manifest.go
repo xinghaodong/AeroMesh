@@ -95,13 +95,26 @@ func FetchAppManifest(ctx context.Context, currentVersion, manifestURL string) A
 		CurrentVersion: currentVersion,
 		CheckedAt:      time.Now().UnixMilli(),
 	}
-	if strings.TrimSpace(manifestURL) == "" {
+	trimmedURL := strings.TrimSpace(manifestURL)
+	if trimmedURL == "" {
 		res.OfflineOrError = "未配置更新清单地址"
 		return res
 	}
-	raw, err := fetchJSONBytes(ctx, manifestURL, 4*time.Second)
+	if strings.HasSuffix(strings.ToLower(strings.SplitN(trimmedURL, "?", 2)[0]), "/engine-manifest.json") {
+		res.OfflineOrError = "该地址是引擎清单 (engine-manifest.json)，客户端更新请使用 app-manifest.json 地址"
+		return res
+	}
+	raw, err := fetchJSONBytes(ctx, trimmedURL, 10*time.Second)
 	if err != nil {
 		res.OfflineOrError = err.Error()
+		return res
+	}
+	// 防止把引擎清单地址误填到客户端更新框导致把引擎版本号当成客户端版本号
+	var probe struct {
+		EngineType string `json:"engineType"`
+	}
+	if json.Unmarshal(raw, &probe) == nil && strings.TrimSpace(probe.EngineType) != "" {
+		res.OfflineOrError = "该地址返回的是引擎清单 (engine-manifest.json)，客户端更新请使用 app-manifest.json 地址"
 		return res
 	}
 	var m AppManifest
@@ -142,7 +155,8 @@ func fetchJSONBytes(ctx context.Context, rawURL string, timeout time.Duration) (
 	return io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 }
 
-// IsNewerVersion performs a simple dotted numeric comparison (ignoring suffixes like -dev).
+// IsNewerVersion performs a dotted numeric comparison, treating a stable release
+// (e.g. 0.1.0) as newer than a same-number prerelease/dev build (e.g. 0.1.0-dev).
 func IsNewerVersion(candidate, current string) bool {
 	pa := parseVerParts(candidate)
 	pb := parseVerParts(current)
@@ -151,7 +165,15 @@ func IsNewerVersion(candidate, current string) bool {
 			return pa[i] > pb[i]
 		}
 	}
-	return false
+	return !hasPrereleaseSuffix(candidate) && hasPrereleaseSuffix(current)
+}
+
+func hasPrereleaseSuffix(v string) bool {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	return strings.Contains(v, "-")
 }
 
 func parseVerParts(v string) [3]int {

@@ -1,16 +1,26 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
+import { Browser } from '@wailsio/runtime'
 import { useAppStore } from '../stores/appStore'
 
 const DEFAULT_ENGINE_MANIFEST_URL =
   'https://github.com/xinghaodong/AeroMesh/releases/latest/download/engine-manifest.json'
+const DEFAULT_APP_MANIFEST_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
+  '/engine-manifest.json',
+  '/app-manifest.json'
+)
+const DEFAULT_APP_RELEASES_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
+  '/latest/download/engine-manifest.json',
+  ''
+)
 
 const store = useAppStore()
 const message = useMessage()
 const manifestUrl = ref(DEFAULT_ENGINE_MANIFEST_URL)
 const fetchedManifest = ref(null)
-const appManifestUrl = ref('')
+const appManifestUrl = ref(DEFAULT_APP_MANIFEST_URL)
+const checkingAppUpdate = ref(false)
 const offlineZipPath = ref('')
 const justSwitchedVersion = ref('')
 let switchFlashTimer = null
@@ -94,8 +104,26 @@ async function handleSwitchVersion(version) {
   message.success(`已切换当前引擎为 ${version}`)
 }
 
+function resetAppManifestUrl() {
+  appManifestUrl.value = DEFAULT_APP_MANIFEST_URL
+}
+
 async function handleCheckApp() {
-  await store.checkAppUpdate(appManifestUrl.value.trim())
+  checkingAppUpdate.value = true
+  try {
+    await store.checkAppUpdate(appManifestUrl.value.trim())
+  } finally {
+    checkingAppUpdate.value = false
+  }
+}
+
+async function openExternalUrl(url) {
+  const target = (url || '').trim() || DEFAULT_APP_RELEASES_URL
+  try {
+    await Browser.OpenURL(target)
+  } catch {
+    window.open(target, '_blank', 'noopener')
+  }
 }
 
 onBeforeUnmount(() => {
@@ -325,15 +353,47 @@ onBeforeUnmount(() => {
           <span class="am-row-desc">离线时自动静默跳过，绝不阻塞使用</span>
         </div>
         <div class="am-path-control">
-          <n-input v-model:value="appManifestUrl" size="small" placeholder="可选：app-manifest.json 地址" />
-          <button type="button" class="am-pill-btn" @click="handleCheckApp">检查更新</button>
+          <n-input v-model:value="appManifestUrl" size="small" :placeholder="DEFAULT_APP_MANIFEST_URL" />
+          <button
+            v-if="appManifestUrl.trim() !== DEFAULT_APP_MANIFEST_URL"
+            type="button"
+            class="am-pill-btn"
+            :disabled="checkingAppUpdate"
+            @click="resetAppManifestUrl"
+          >
+            默认地址
+          </button>
+          <button type="button" class="am-pill-btn" :disabled="checkingAppUpdate" @click="handleCheckApp">
+            <span v-if="checkingAppUpdate" class="am-spin"></span>
+            <span>{{ checkingAppUpdate ? '检查中...' : '检查更新' }}</span>
+          </button>
         </div>
         <div v-if="store.appUpdateResult" class="am-row-desc" style="margin-top: 8px">
           <template v-if="store.appUpdateResult.hasUpdate">
-            发现新版本：{{ store.appUpdateResult.manifest?.version }}（{{ store.appUpdateResult.manifest?.notes }}）
+            <div class="am-between">
+              <span>
+                发现新版本：<strong>{{ store.appUpdateResult.manifest?.version }}</strong>
+                <template v-if="store.appUpdateResult.manifest?.size">（{{ formatMB(store.appUpdateResult.manifest.size) }}）</template>
+              </span>
+              <button
+                type="button"
+                class="am-pill-btn solid-accent"
+                @click="openExternalUrl(store.appUpdateResult.manifest?.urls?.[0] || DEFAULT_APP_RELEASES_URL)"
+              >
+                前往下载新版
+              </button>
+            </div>
+            <div v-if="store.appUpdateResult.manifest?.notes" style="margin-top: 4px">
+              {{ store.appUpdateResult.manifest.notes }}
+            </div>
           </template>
           <template v-else-if="store.appUpdateResult.offlineOrError">
-            检查跳过（离线或未配置）：{{ store.appUpdateResult.offlineOrError }}
+            <div class="am-between">
+              <span>检查未完成：{{ store.appUpdateResult.offlineOrError }}</span>
+              <button type="button" class="am-pill-btn" @click="openExternalUrl(DEFAULT_APP_RELEASES_URL)">
+                打开发布页
+              </button>
+            </div>
           </template>
           <template v-else>
             当前已是最新版本

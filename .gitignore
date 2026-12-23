@@ -4,6 +4,7 @@ bin
 frontend/dist
 frontend/node_modules
 dist-engine
+dist-app
 frontend/package.json.md5
 __pycache__/
 *.pyc
