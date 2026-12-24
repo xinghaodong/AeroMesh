@@ -272,6 +272,7 @@ func (m *Manager) executeDirectJob(job directJob) {
 		defer ticker.Stop()
 		var lastHeartbeatDetail string
 		var lastHeartbeatAt time.Time
+		var stageDetailSince time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -297,10 +298,24 @@ func (m *Manager) executeDirectJob(job directJob) {
 				}
 				detail := probe.Poll(isSplit, subIdx)
 				now := time.Now()
+				if detail != "" && detail != prevDetail {
+					stageDetailSince = now
+				}
+				if detail != "" && stageDetailSince.IsZero() {
+					stageDetailSince = now
+				}
 				if shouldEmitDepthmapHeartbeat(detail, lastHeartbeatDetail, now.Sub(lastHeartbeatAt)) {
+					if detail == lastHeartbeatDetail {
+						mins := int(now.Sub(stageDetailSince).Minutes())
+						if mins < 1 {
+							mins = 1
+						}
+						writeLog(fmt.Sprintf("[AeroMesh] 稠密点云仍在执行（%s），本子阶段已持续 %d 分钟", detail, mins))
+					} else {
+						writeLog(fmt.Sprintf("[AeroMesh] 稠密点云进度：%s", detail))
+					}
 					lastHeartbeatDetail = detail
 					lastHeartbeatAt = now
-					writeLog(fmt.Sprintf("[AeroMesh] 稠密点云进度：%s", detail))
 				}
 				if detail == prevDetail {
 					continue
@@ -470,11 +485,15 @@ func copySingleFile(src, dst string) error {
 }
 
 func shouldEmitDepthmapHeartbeat(detail, lastDetail string, elapsed time.Duration) bool {
-	if detail == "" || detail == lastDetail {
+	if detail == "" {
 		return false
 	}
 	if lastDetail == "" {
 		return true
+	}
+	if detail == lastDetail {
+		// Keepalive log when a sub-stage appears frozen (e.g., fusing/filtering or genuine hang).
+		return elapsed >= 4*time.Minute
 	}
 	for _, milestone := range []string{"几何优化第 ", "几何优化完成", "点云融合完成", "点云过滤完成"} {
 		if strings.Contains(detail, milestone) && !strings.Contains(lastDetail, milestone) {

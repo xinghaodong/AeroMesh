@@ -12,7 +12,7 @@ import (
 )
 
 // ModelVersion identifies the calibrated coefficient table revision.
-const ModelVersion = "2026.12-v3"
+const ModelVersion = "2026.12-v4"
 
 // Input describes a candidate reconstruction task before submission.
 type Input struct {
@@ -170,8 +170,8 @@ func resolveParams(in Input) resolvedParams {
 func pcQualityFactors(q string) (timeMul, ramMul, diskMul float64) {
 	switch q {
 	case "lowest":
-		// Calibrated on 974-photo CPU-only run: 2-pass geometric consistency dominates OpenMVS time even at lowest.
-		return 0.85, 0.52, 0.55
+		// Keep lowest fast for GPU hosts (320px depthmaps); CPU-only 2-pass penalty is applied in baseEstimate.
+		return 0.50, 0.52, 0.55
 	case "low":
 		return 1.00, 1.00, 1.00
 	case "medium":
@@ -254,11 +254,19 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 		orthoDiskMul = clamp(math.Pow(orthoRatio, 0.35)*math.Pow(demRatio, 0.15), 0.70, 2.20)
 	}
 
-	// Stage-based additive duration model (anchored at 463 photos standard CPU -> 68.0m, and 974 photos fast CPU -> ~108m).
+	// Stage-based additive duration model:
+	//   - 463 photos standard CPU-only (16t): point estimate 68.0m (non-split) / ~89m (split=250).
+	//   - 974 photos fast CPU-only (15t, 2.28GHz laptop): point estimate ~117.9m (96~144m), matching 8184s run minus skipped 2.5D/ortho (~120~124m).
 	// Octree/mesh-size affect meshing more than depthmap estimation, so keep them weighted at 15% of MVS time.
 	sfmMin := 14.61 * math.Pow(n/463.0, 1.18) * featTime
 	mvsScale := 0.85 + 0.15*octreeTime*meshTimeFactor
-	mvsMin := 30.54 * math.Pow(n/463.0, 1.18) * pcTime * mvsScale
+	cpuLowestPenalty := 1.0
+	if !hw.HasGPU && rp.pcQuality == "lowest" {
+		// On CPU-only hosts, OpenMVS 2-pass geometric consistency dominates runtime even at lowest.
+		// Do not apply this penalty to CUDA GPU hosts, where 320px depthmaps run quickly.
+		cpuLowestPenalty = 2.10
+	}
+	mvsMin := 30.54 * math.Pow(n/463.0, 1.18) * pcTime * mvsScale * cpuLowestPenalty
 	// In 974-photo run, 3D texrecon (~10m) vs Obj2Tiles (~14.9m) splits ~40% / 60%.
 	tilesScale := 0.40 + 0.60*meshTimeFactor*tilesTimeMul
 	tilesMin := 7.97 * math.Pow(n/463.0, 1.12) * tilesScale

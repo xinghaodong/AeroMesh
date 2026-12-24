@@ -177,7 +177,10 @@ func TestShouldEmitDepthmapHeartbeat(t *testing.T) {
 		t.Fatal("first non-empty detail must emit heartbeat")
 	}
 	if shouldEmitDepthmapHeartbeat("深度图估算 1/2: 10/974", "深度图估算 1/2: 10/974", 2*time.Minute) {
-		t.Fatal("identical detail must not emit duplicate heartbeat")
+		t.Fatal("identical detail within 4 minutes must not emit duplicate heartbeat")
+	}
+	if !shouldEmitDepthmapHeartbeat("几何优化完成，正在融合稠密点云", "几何优化完成，正在融合稠密点云", 4*time.Minute) {
+		t.Fatal("frozen detail for >=4 minutes must emit keepalive heartbeat")
 	}
 	if shouldEmitDepthmapHeartbeat("深度图估算 1/2: 20/974", "深度图估算 1/2: 10/974", 15*time.Second) {
 		t.Fatal("minor change within 60s must not spam console")

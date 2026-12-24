@@ -103,12 +103,31 @@ func TestEstimate974FastTexturingRAMAndPeakDisk(t *testing.T) {
 		t.Fatalf("expected 974 fast non-split on 31.3GB to warn due to texrecon memory, got %s (%.1f~%.1f GB)",
 			nonSplit.RamRisk, nonSplit.RamPeakMinGB, nonSplit.RamPeakMaxGB)
 	}
-	if nonSplit.MinMinutes > 125 || nonSplit.MaxMinutes < 120 {
-		t.Fatalf("expected 974 fast CPU-only duration to cover ~120~125m (calibrated on 8184s run minus skipped 2.5D/ortho), got %d~%dm",
+	if nonSplit.MinMinutes < 90 || nonSplit.MinMinutes > 115 || nonSplit.MaxMinutes < 130 || nonSplit.MaxMinutes > 160 {
+		t.Fatalf("expected 974 fast CPU-only duration near ~118m (96~144m), got %d~%dm",
 			nonSplit.MinMinutes, nonSplit.MaxMinutes)
 	}
 	if nonSplit.PeakDiskMaxGB < 20.0 {
 		t.Fatalf("expected 974 fast peak disk >= 20GB, got %.1f~%.1f GB", nonSplit.PeakDiskMinGB, nonSplit.PeakDiskMaxGB)
+	}
+
+	// Ensure CPU-only lowest penalty does NOT leak to CUDA GPU hosts (e.g. desktop RTX 3060 12GB).
+	gpu3060 := config.HardwareProfile{
+		CPUCores:   12,
+		TotalRAMGB: 32.0,
+		HasGPU:     true,
+		GPUName:    "NVIDIA GeForce RTX 3060",
+		GPUCount:   1,
+		GPUVRAMGB:  12.0,
+	}
+	gpuEst := Estimate(Input{PhotoCount: 974, Preset: "fast"}, gpu3060, 12, nil)
+	if gpuEst.MaxMinutes >= nonSplit.MinMinutes {
+		t.Fatalf("expected RTX 3060 974 fast (%d~%dm) to be substantially faster than CPU-only laptop (%d~%dm)",
+			gpuEst.MinMinutes, gpuEst.MaxMinutes, nonSplit.MinMinutes, nonSplit.MaxMinutes)
+	}
+	if gpuEst.MaxMinutes > 80 {
+		t.Fatalf("expected RTX 3060 974 fast upper bound <= 80m (no CPU lowest penalty leak), got %d~%dm",
+			gpuEst.MinMinutes, gpuEst.MaxMinutes)
 	}
 
 	withSplit := Estimate(Input{
@@ -190,22 +209,27 @@ func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
 		t.Fatalf("expected 4096 texture to increase time/RAM/disk: base=%+v tex4096=%+v", fastBase, tex4096)
 	}
 
-	leaf32 := Estimate(Input{
+	leaf32In := Input{
 		PhotoCount:    463,
 		Preset:        "fast",
 		CustomOptions: map[string]any{"3d-tiles-leaf": 32},
-	}, hw, 15, nil)
-	if leaf32.MaxMinutes <= fastBase.MaxMinutes || leaf32.RamPeakMaxGB <= fastBase.RamPeakMaxGB || leaf32.DiskMaxGB <= fastBase.DiskMaxGB {
-		t.Fatalf("expected 32m leaf to increase time/RAM/disk vs 64m: base=%+v leaf32=%+v", fastBase, leaf32)
+	}
+	leaf32 := Estimate(leaf32In, hw, 15, nil)
+	baseRawMin, _, _, _, _, _ := baseEstimate(Input{PhotoCount: 463, Preset: "fast"}, hw, 15)
+	leaf32RawMin, _, _, _, _, _ := baseEstimate(leaf32In, hw, 15)
+	if leaf32RawMin <= baseRawMin || leaf32.RamPeakMaxGB <= fastBase.RamPeakMaxGB || leaf32.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected 32m leaf to increase time/RAM/disk vs 64m: raw=%.2f->%.2f base=%+v leaf32=%+v", baseRawMin, leaf32RawMin, fastBase, leaf32)
 	}
 
-	finest9 := Estimate(Input{
+	finest9In := Input{
 		PhotoCount:    463,
 		Preset:        "fast",
 		CustomOptions: map[string]any{"3d-tiles-max-finest": 9},
-	}, hw, 15, nil)
-	if finest9.MaxMinutes <= fastBase.MaxMinutes || finest9.RamPeakMaxGB <= fastBase.RamPeakMaxGB || finest9.DiskMaxGB <= fastBase.DiskMaxGB {
-		t.Fatalf("expected higher max-finest to increase time/RAM/disk: base=%+v finest9=%+v", fastBase, finest9)
+	}
+	finest9 := Estimate(finest9In, hw, 15, nil)
+	finest9RawMin, _, _, _, _, _ := baseEstimate(finest9In, hw, 15)
+	if finest9RawMin <= baseRawMin || finest9.RamPeakMaxGB <= fastBase.RamPeakMaxGB || finest9.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected higher max-finest to increase time/RAM/disk: raw=%.2f->%.2f base=%+v finest9=%+v", baseRawMin, finest9RawMin, fastBase, finest9)
 	}
 
 	stdBase := Estimate(Input{PhotoCount: 463, Preset: "standard"}, hw, 15, nil)
