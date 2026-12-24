@@ -49,6 +49,14 @@ export function BrowseDirectory(title, currentDir) {
 }
 
 /**
+ * CancelAppSelfUpdate cancels an active in-app update download.
+ * @returns {$CancellablePromise<void>}
+ */
+export function CancelAppSelfUpdate() {
+    return $Call.ByID(1906938561);
+}
+
+/**
  * CancelEngineInstall aborts the active online download while keeping .part for future resume.
  * @returns {$CancellablePromise<void>}
  */
@@ -280,6 +288,16 @@ export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency,
     return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType7($result);
     }));
+}
+
+/**
+ * StartAppSelfUpdate downloads, verifies (SHA-256), stages the update via Wails v3
+ * built-in app.Updater, and restarts the app using helper-mode atomic swap.
+ * @param {string} manifestURL
+ * @returns {$CancellablePromise<void>}
+ */
+export function StartAppSelfUpdate(manifestURL) {
+    return $Call.ByID(4236148069, manifestURL);
 }
 
 /**

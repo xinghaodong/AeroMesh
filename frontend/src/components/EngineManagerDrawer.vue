@@ -25,6 +25,31 @@ const offlineZipPath = ref('')
 const justSwitchedVersion = ref('')
 let switchFlashTimer = null
 
+const appUpdatePhaseLabel = computed(() => {
+  switch (store.appUpdatePhase) {
+    case 'checking':
+      return '正在检查更新清单...'
+    case 'downloading': {
+      const p = store.appUpdateProgress
+      const pct = p?.percent ? p.percent.toFixed(1) : '0.0'
+      const speed = p?.rate > 0 ? ` · ${(p.rate / 1024 / 1024).toFixed(1)} MB/s` : ''
+      return `正在下载新版 ${pct}%${speed}`
+    }
+    case 'verifying':
+      return '正在校验 SHA-256...'
+    case 'installing':
+      return '正在准备替换程序...'
+    case 'ready':
+      return '校验通过，即将自动重启完成更新...'
+    default:
+      return ''
+  }
+})
+
+const canCancelAppUpdate = computed(
+  () => store.appUpdateBusy && ['checking', 'downloading'].includes(store.appUpdatePhase)
+)
+
 const enginesDir = computed(() => store.overview?.config?.enginesDir || '')
 
 const matchedInstalledVersion = computed(() => {
@@ -114,6 +139,13 @@ async function handleCheckApp() {
     await store.checkAppUpdate(appManifestUrl.value.trim())
   } finally {
     checkingAppUpdate.value = false
+  }
+}
+
+async function handleStartAppUpdate() {
+  const ok = await store.startAppSelfUpdate(appManifestUrl.value.trim())
+  if (!ok && store.appUpdateError) {
+    message.warning(store.appUpdateError)
   }
 }
 
@@ -353,35 +385,92 @@ onBeforeUnmount(() => {
           <span class="am-row-desc">离线时自动静默跳过，绝不阻塞使用</span>
         </div>
         <div class="am-path-control">
-          <n-input v-model:value="appManifestUrl" size="small" :placeholder="DEFAULT_APP_MANIFEST_URL" />
+          <n-input
+            v-model:value="appManifestUrl"
+            size="small"
+            :disabled="store.appUpdateBusy"
+            :placeholder="DEFAULT_APP_MANIFEST_URL"
+          />
           <button
             v-if="appManifestUrl.trim() !== DEFAULT_APP_MANIFEST_URL"
             type="button"
             class="am-pill-btn"
-            :disabled="checkingAppUpdate"
+            :disabled="checkingAppUpdate || store.appUpdateBusy"
             @click="resetAppManifestUrl"
           >
             默认地址
           </button>
-          <button type="button" class="am-pill-btn" :disabled="checkingAppUpdate" @click="handleCheckApp">
+          <button
+            type="button"
+            class="am-pill-btn"
+            :disabled="checkingAppUpdate || store.appUpdateBusy"
+            @click="handleCheckApp"
+          >
             <span v-if="checkingAppUpdate" class="am-spin"></span>
             <span>{{ checkingAppUpdate ? '检查中...' : '检查更新' }}</span>
           </button>
         </div>
-        <div v-if="store.appUpdateResult" class="am-row-desc" style="margin-top: 8px">
+
+        <div v-if="store.appUpdateBusy" style="margin-top: 10px">
+          <div class="am-between am-row-desc" style="margin-bottom: 4px">
+            <span>{{ appUpdatePhaseLabel }}</span>
+            <button
+              v-if="canCancelAppUpdate"
+              type="button"
+              class="am-pill-btn"
+              @click="store.cancelAppSelfUpdate()"
+            >
+              取消
+            </button>
+          </div>
+          <n-progress
+            type="line"
+            :percentage="Number((store.appUpdateProgress?.percent || 0).toFixed(1))"
+            :show-indicator="false"
+            :processing="store.appUpdatePhase !== 'ready'"
+            :height="6"
+          />
+        </div>
+
+        <div v-if="store.appUpdateNotice && !store.appUpdateBusy" class="am-row-desc" style="margin-top: 8px">
+          {{ store.appUpdateNotice }}
+        </div>
+        <div v-if="store.appUpdateError && !store.appUpdateBusy" class="am-row-desc" style="margin-top: 8px">
+          <div class="am-between">
+            <span style="color: var(--n-error-color, #e05d5d)">更新未完成：{{ store.appUpdateError }}</span>
+            <button
+              type="button"
+              class="am-pill-btn"
+              @click="openExternalUrl(store.appUpdateResult?.manifest?.urls?.[0] || DEFAULT_APP_RELEASES_URL)"
+            >
+              手动下载
+            </button>
+          </div>
+        </div>
+
+        <div v-if="store.appUpdateResult && !store.appUpdateBusy" class="am-row-desc" style="margin-top: 8px">
           <template v-if="store.appUpdateResult.hasUpdate">
-            <div class="am-between">
+            <div class="am-between" style="gap: 8px">
               <span>
                 发现新版本：<strong>{{ store.appUpdateResult.manifest?.version }}</strong>
                 <template v-if="store.appUpdateResult.manifest?.size">（{{ formatMB(store.appUpdateResult.manifest.size) }}）</template>
               </span>
-              <button
-                type="button"
-                class="am-pill-btn solid-accent"
-                @click="openExternalUrl(store.appUpdateResult.manifest?.urls?.[0] || DEFAULT_APP_RELEASES_URL)"
-              >
-                前往下载新版
-              </button>
+              <div style="display: flex; gap: 6px; flex-shrink: 0">
+                <button
+                  type="button"
+                  class="am-pill-btn"
+                  @click="openExternalUrl(store.appUpdateResult.manifest?.urls?.[0] || DEFAULT_APP_RELEASES_URL)"
+                >
+                  手动下载
+                </button>
+                <button
+                  type="button"
+                  class="am-pill-btn solid-accent"
+                  @click="handleStartAppUpdate"
+                >
+                  立即更新并重启
+                </button>
+              </div>
             </div>
             <div v-if="store.appUpdateResult.manifest?.notes" style="margin-top: 4px">
               {{ store.appUpdateResult.manifest.notes }}

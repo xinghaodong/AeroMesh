@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # AeroMesh Client App Distribution Packager (Windows PowerShell)
 # 1. Optionally runs `wails3 build` (unless -SkipBuild is set).
 # 2. Copies bin\aeromesh.exe -> dist-app\aeromesh-windows-amd64-<Version>.exe.
@@ -39,12 +39,12 @@ if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
 }
 
 if (-not $SkipBuild) {
-    Write-Output "Building AeroMesh ($Version) via wails3 build ..."
+    Write-Output "Building AeroMesh ($Version) via wails3 task build APP_VERSION=$Version ..."
     Push-Location $repoRoot
     try {
-        & wails3 build
+        & wails3 task build "APP_VERSION=$Version"
         if ($LASTEXITCODE -ne 0) {
-            throw "wails3 build failed with exit $LASTEXITCODE"
+            throw "wails3 task build failed with exit $LASTEXITCODE"
         }
     } finally {
         Pop-Location

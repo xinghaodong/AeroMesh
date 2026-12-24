@@ -11,6 +11,7 @@ import (
 	"aeromesh/internal/nodeodx"
 	"aeromesh/internal/tasks"
 	"aeromesh/internal/terrain"
+	"aeromesh/internal/updater"
 	"aeromesh/internal/viewer"
 	"context"
 	"embed"
@@ -55,10 +56,12 @@ type App struct {
 	paths         config.Paths
 	hw            config.HardwareProfile
 	backend       *engine.DirectODXBackend
-	viewer         *viewer.Server
-	tasks          *tasks.Manager
-	installCancel  context.CancelFunc
-	terrainCancels map[string]context.CancelFunc
+	viewer             *viewer.Server
+	tasks              *tasks.Manager
+	installCancel      context.CancelFunc
+	appUpdateCancel    context.CancelFunc
+	appUpdaterProvider *updater.ManifestProvider
+	terrainCancels     map[string]context.CancelFunc
 }
 
 type appTaskSink struct {
@@ -147,6 +150,12 @@ func (a *App) attachRuntime(wailsApp *application.App, mainWindow *application.W
 	if notifier != nil {
 		notifier.OnNotificationResponse(a.handleNotificationResponse)
 	}
+}
+
+func (a *App) attachAppUpdater(provider *updater.ManifestProvider) {
+	a.mu.Lock()
+	a.appUpdaterProvider = provider
+	a.mu.Unlock()
 }
 
 func restoreMainWindow(win *application.WebviewWindow) {

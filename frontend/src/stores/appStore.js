@@ -2,6 +2,7 @@ import { computed, nextTick, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   BrowseDirectory,
+  CancelAppSelfUpdate,
   CancelEngineInstall,
   CancelTask,
   CheckAppUpdate,
@@ -22,6 +23,7 @@ import {
   OpenTaskPreview,
   RemoveTask,
   SaveSettings,
+  StartAppSelfUpdate,
   StartEngine,
   StartEngineOnlineInstall,
   StopEngine,
@@ -61,6 +63,11 @@ export const useAppStore = defineStore('aeromesh', () => {
   const updaterNotice = ref('')
   const vcRedistPending = ref('')
   const appUpdateResult = ref(null)
+  const appUpdateBusy = ref(false)
+  const appUpdatePhase = ref('')
+  const appUpdateProgress = ref(null)
+  const appUpdateError = ref('')
+  const appUpdateNotice = ref('')
 
   let listenersBound = false
 
@@ -395,8 +402,35 @@ export const useAppStore = defineStore('aeromesh', () => {
   }
 
   async function checkAppUpdate(manifestURL) {
+    appUpdateError.value = ''
+    appUpdateNotice.value = ''
     appUpdateResult.value = await CheckAppUpdate(manifestURL)
     return appUpdateResult.value
+  }
+
+  async function startAppSelfUpdate(manifestURL) {
+    appUpdateError.value = ''
+    appUpdateNotice.value = ''
+    appUpdateProgress.value = { written: 0, total: 0, rate: 0, percent: 0 }
+    appUpdatePhase.value = 'checking'
+    appUpdateBusy.value = true
+    try {
+      await StartAppSelfUpdate(manifestURL)
+      return true
+    } catch (err) {
+      appUpdateBusy.value = false
+      appUpdatePhase.value = 'error'
+      appUpdateError.value = err?.message || String(err)
+      return false
+    }
+  }
+
+  async function cancelAppSelfUpdate() {
+    try {
+      await CancelAppSelfUpdate()
+    } catch {
+      // ignore cancel errors
+    }
   }
 
   const pendingTaskLogs = Object.create(null)
@@ -491,6 +525,43 @@ export const useAppStore = defineStore('aeromesh', () => {
         updaterMode.value = ''
         updaterError.value = String(msg || '引擎安装失败')
       })
+      Events.On('wails:updater:check-started', () => {
+        if (appUpdateBusy.value) appUpdatePhase.value = 'checking'
+      })
+      Events.On('wails:updater:download-started', () => {
+        if (appUpdateBusy.value) appUpdatePhase.value = 'downloading'
+      })
+      Events.On('wails:updater:download-progress', (ev) => {
+        const p = ev?.data || {}
+        const written = Number(p.written || 0)
+        const total = Number(p.total || 0)
+        const rate = Number(p.rate || 0)
+        const percent = total > 0 ? Math.min(100, (written / total) * 100) : 0
+        appUpdatePhase.value = 'downloading'
+        appUpdateProgress.value = { written, total, rate, percent }
+      })
+      Events.On('wails:updater:verifying', () => {
+        appUpdatePhase.value = 'verifying'
+      })
+      Events.On('wails:updater:installing', () => {
+        appUpdatePhase.value = 'installing'
+      })
+      Events.On('wails:updater:update-ready', () => {
+        appUpdatePhase.value = 'ready'
+        if (appUpdateProgress.value) {
+          appUpdateProgress.value = { ...appUpdateProgress.value, percent: 100 }
+        }
+      })
+      Events.On('app-update:canceled', (ev) => {
+        appUpdateBusy.value = false
+        appUpdatePhase.value = ''
+        appUpdateNotice.value = String(ev?.data || '已取消更新')
+      })
+      Events.On('app-update:error', (ev) => {
+        appUpdateBusy.value = false
+        appUpdatePhase.value = 'error'
+        appUpdateError.value = String(ev?.data || '客户端更新失败')
+      })
       void Window
       Events.On('files:dropped', (ev) => {
         const data = ev?.data || {}
@@ -537,6 +608,11 @@ export const useAppStore = defineStore('aeromesh', () => {
     updaterNotice,
     vcRedistPending,
     appUpdateResult,
+    appUpdateBusy,
+    appUpdatePhase,
+    appUpdateProgress,
+    appUpdateError,
+    appUpdateNotice,
     toggleTheme,
     selectTask,
     refreshAll,
@@ -563,6 +639,8 @@ export const useAppStore = defineStore('aeromesh', () => {
     deleteEngineVersion,
     runVCRedistInstall,
     checkAppUpdate,
+    startAppSelfUpdate,
+    cancelAppSelfUpdate,
     init
   }
 })

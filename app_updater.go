@@ -201,7 +201,90 @@ func (a *App) DeleteEngineVersion(version string) ([]engine.InstalledVersion, er
 
 // CheckAppUpdate performs a non-blocking read-only check against app-manifest.json.
 func (a *App) CheckAppUpdate(manifestURL string) updater.AppUpdateCheck {
+	a.mu.Lock()
+	provider := a.appUpdaterProvider
+	a.mu.Unlock()
+	if provider != nil {
+		provider.SetManifestURL(manifestURL)
+	}
 	return updater.FetchAppManifest(context.Background(), AppVersion, manifestURL)
+}
+
+// StartAppSelfUpdate downloads, verifies (SHA-256), stages the update via Wails v3
+// built-in app.Updater, and restarts the app using helper-mode atomic swap.
+func (a *App) StartAppSelfUpdate(manifestURL string) error {
+	taskCount, terrainCount, installing := a.activeWorkSummary()
+	if taskCount > 0 || terrainCount > 0 || installing {
+		return errors.New("当前仍有运行中的任务或引擎安装，请等待完成后再更新客户端")
+	}
+
+	a.mu.Lock()
+	wailsApp := a.wailsApp
+	provider := a.appUpdaterProvider
+	if a.appUpdateCancel != nil {
+		a.mu.Unlock()
+		return errors.New("客户端更新正在进行中")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.appUpdateCancel = cancel
+	a.mu.Unlock()
+
+	if wailsApp == nil || provider == nil {
+		cancel()
+		a.clearAppUpdateCancel()
+		return errors.New("客户端自动更新器尚未初始化")
+	}
+
+	provider.SetManifestURL(manifestURL)
+
+	go func() {
+		defer a.clearAppUpdateCancel()
+		defer cancel()
+
+		rel, err := wailsApp.Updater.Check(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				a.emitEvent("app-update:canceled", "已取消客户端更新")
+				return
+			}
+			a.emitEvent("app-update:error", err.Error())
+			return
+		}
+		if rel == nil {
+			a.emitEvent("app-update:error", "当前已是最新版本")
+			return
+		}
+		if err := wailsApp.Updater.DownloadAndInstall(ctx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				a.emitEvent("app-update:canceled", "已取消下载更新")
+				return
+			}
+			a.emitEvent("app-update:error", err.Error())
+			return
+		}
+		if err := wailsApp.Updater.Restart(ctx); err != nil {
+			a.emitEvent("app-update:error", fmt.Sprintf("自动重启替换失败：%v", err))
+			return
+		}
+	}()
+
+	return nil
+}
+
+// CancelAppSelfUpdate cancels an active in-app update download.
+func (a *App) CancelAppSelfUpdate() {
+	a.mu.Lock()
+	cancel := a.appUpdateCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) clearAppUpdateCancel() {
+	a.mu.Lock()
+	a.appUpdateCancel = nil
+	a.mu.Unlock()
 }
 
 // InstallVCRedist runs bundled vc_redist.x64.exe passively when System32 lacks required VC++/OpenMP DLLs.
