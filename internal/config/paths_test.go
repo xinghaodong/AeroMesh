@@ -66,9 +66,9 @@ func TestStoreLoadSaveAndValidation(t *testing.T) {
 }
 
 func TestResolveResourcePlan(t *testing.T) {
-	// 1. Laptop (18 threads, 32 GB) in full auto -> queue 1, 16 threads, ktx2 16 (scheme A cap 24)
+	// 1. Laptop (18 threads, 32 GB) in full auto -> queue 1, 16 threads, ktx2 1 (per-texture; outer tiling already parallelizes across cores)
 	laptop := ResolveResourcePlan(AppConfig{}, HardwareProfile{CPUCores: 18, TotalRAMGB: 32})
-	if laptop.EffectiveParallelQueue != 1 || laptop.EffectiveMaxConcurrency != 16 || laptop.EffectiveKtx2Threads != 16 {
+	if laptop.EffectiveParallelQueue != 1 || laptop.EffectiveMaxConcurrency != 16 || laptop.EffectiveKtx2Threads != 1 {
 		t.Fatalf("unexpected laptop plan: %+v", laptop)
 	}
 	if laptop.MaxAllowedQueue != 2 || laptop.MaxAllowedThreads != 18 {
@@ -81,9 +81,9 @@ func TestResolveResourcePlan(t *testing.T) {
 		t.Fatalf("expected hardware clamping + warning on laptop, got %+v", clamped)
 	}
 
-	// 3. Super workstation (128 threads, 512 GB) in full auto -> queue 3, capped at 24 threads & ktx2 24
+	// 3. Super workstation (128 threads, 512 GB) in full auto -> queue 3, capped at 24 threads & ktx2 1
 	server := ResolveResourcePlan(AppConfig{}, HardwareProfile{CPUCores: 128, TotalRAMGB: 512})
-	if server.EffectiveParallelQueue != 3 || server.EffectiveMaxConcurrency != 24 || server.EffectiveKtx2Threads != 24 {
+	if server.EffectiveParallelQueue != 3 || server.EffectiveMaxConcurrency != 24 || server.EffectiveKtx2Threads != 1 {
 		t.Fatalf("unexpected server plan: %+v", server)
 	}
 

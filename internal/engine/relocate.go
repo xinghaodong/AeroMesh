@@ -131,7 +131,7 @@ func BuildCleanEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 // without cmd.exe or win32env.bat, isolating TEMP/APPDATA/PROGRAMDATA into workDir.
 func BuildODXEnv(odxDir, workDir string, ktx2Threads int) ([]string, error) {
 	if ktx2Threads <= 0 {
-		ktx2Threads = 12
+		ktx2Threads = 1
 	}
 	cleanODX := filepath.Clean(odxDir)
 	cleanWork := filepath.Clean(workDir)

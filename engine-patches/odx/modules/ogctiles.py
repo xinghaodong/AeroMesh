@@ -1018,7 +1018,7 @@ def build_textured_model(
         lod_texture_scale = _get_env_float("ODM_3D_TILES_LOD_TEXTURE_SCALE", 0.5)
         single_material_raw = os.environ.get("ODM_3D_TILES_SINGLE_MATERIAL", "1").strip().lower()
         use_single_material = single_material_raw not in ("0", "false", "no", "off")
-        ktx2_threads = _get_env_int("ODM_3D_TILES_KTX2_THREADS", 12, minimum=1, maximum=32)
+        ktx2_threads = _get_env_int("ODM_3D_TILES_KTX2_THREADS", 1, minimum=1, maximum=32)
 
         cmd_parts = [
             'Obj2Tiles "{input}" "{output}"'.format(input=effective_obj, output=output_path),

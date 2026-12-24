@@ -145,13 +145,8 @@ func ResolveResourcePlan(cfg AppConfig, hw HardwareProfile) ResourcePlan {
 
 	ktx2 := cfg.Ktx2Threads
 	if ktx2 <= 0 {
-		ktx2 = threads
-		if ktx2 > 24 {
-			ktx2 = 24
-		}
-		if ktx2 < 2 {
-			ktx2 = 2
-		}
+		// Obj2Tiles 外层已按逻辑核数并发处理瓦片（Parallel.ForEach），单张纹理内层默认 1 线程避免超订
+		ktx2 = 1
 	} else {
 		if ktx2 > 32 {
 			ktx2 = 32

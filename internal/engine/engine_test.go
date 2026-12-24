@@ -60,6 +60,14 @@ func TestRelocateODXVenvAndCleanEnv(t *testing.T) {
 	if !strings.Contains(joined, "ODM_3D_TILES_KTX2_THREADS=12") {
 		t.Fatalf("missing ktx2 threads override in clean env")
 	}
+
+	defaultEnv, err := BuildCleanEnv(odxDir, workDir, 0)
+	if err != nil {
+		t.Fatalf("BuildCleanEnv(default) failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(defaultEnv, "\n"), "ODM_3D_TILES_KTX2_THREADS=1") {
+		t.Fatalf("expected default ktx2 threads=1 in clean env")
+	}
 }
 
 func TestSyncNodeODXTasksDumpProtectsExistingDirs(t *testing.T) {
