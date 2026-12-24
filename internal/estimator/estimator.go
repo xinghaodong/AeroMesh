@@ -51,11 +51,15 @@ type TaskEstimate struct {
 	PeakDiskMinGB     float64  `json:"peakDiskMinGb"`
 	PeakDiskMaxGB     float64  `json:"peakDiskMaxGb"`
 	ExpectedOutputs   []string `json:"expectedOutputs"`
-	SplitActive       bool     `json:"splitActive"`
-	EstimatedSubmodel int      `json:"estimatedSubmodels"`
-	CalibratedSamples int      `json:"calibratedSamples"`
-	CalibrationFactor float64  `json:"calibrationFactor"`
-	Advice            string   `json:"advice,omitempty"`
+	SplitActive            bool     `json:"splitActive"`
+	EstimatedSubmodel      int      `json:"estimatedSubmodels"`
+	RecommendSplit         bool     `json:"recommendSplit"`
+	RecommendedSplit       int      `json:"recommendedSplit,omitempty"`
+	SafeChunkSize          int      `json:"safeChunkSize,omitempty"`
+	RecommendedSplitReason string   `json:"recommendedSplitReason,omitempty"`
+	CalibratedSamples      int      `json:"calibratedSamples"`
+	CalibrationFactor      float64  `json:"calibrationFactor"`
+	Advice                 string   `json:"advice,omitempty"`
 }
 
 type resolvedParams struct {
@@ -202,6 +206,112 @@ func featureQualityFactors(q string) (timeMul, ramMul float64) {
 	}
 }
 
+func estimateSubmodelRAM(subPhotos float64, rp resolvedParams, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul float64) float64 {
+	subSfmRAM := 2.2 + 7.2*math.Pow(subPhotos/463.0, 0.95)*featRAM
+	subMvsRAM := (2.4 + 14.5*math.Pow(subPhotos/463.0, 0.90)) * pcRAM * octreeRAM * meshRAMFactor
+	subTexreconRAM := (2.0 + 25.0*math.Pow(subPhotos/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
+	return math.Max(math.Max(subSfmRAM, subMvsRAM), subTexreconRAM) * tilesRAMMul * orthoRAMMul
+}
+
+func computeRAMMultipliers(rp resolvedParams) (featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul float64) {
+	_, pcRAM, _ = pcQualityFactors(rp.pcQuality)
+	_, featRAM = featureQualityFactors(rp.featureQuality)
+	octreeRAM = math.Pow(1.18, float64(rp.meshOctreeDepth-10))
+	meshRAMFactor = clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.18), 0.90, 1.45)
+
+	texRatio := float64(rp.tilesMaxTex) / 2048.0
+	texRAMMul = clamp(math.Pow(texRatio, 0.10), 0.93, 1.22)
+	leafRatio := 32.0 / math.Max(2.0, rp.tilesLeaf)
+	leafRAMMul := clamp(math.Pow(leafRatio, 0.06), 0.95, 1.14)
+	finestDelta := float64(rp.tilesMaxFinest - 8)
+	finestRAMMul := clamp(math.Pow(1.02, finestDelta), 0.94, 1.12)
+	tilesRAMMul = clamp(texRAMMul*leafRAMMul*finestRAMMul, 0.88, 1.35)
+
+	if !rp.hasOrthoAndDem {
+		orthoRAMMul = 0.95
+	} else {
+		orthoRatio := 5.0 / math.Max(0.5, rp.orthoResCm)
+		demRatio := 5.0 / math.Max(0.5, rp.demResCm)
+		orthoRAMMul = clamp(math.Pow(orthoRatio, 0.10)*math.Pow(demRatio, 0.06), 0.92, 1.30)
+	}
+	return featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul
+}
+
+func estimateSubmodelCount(photoCount, splitThreshold int) int {
+	if photoCount <= 0 || splitThreshold <= 0 {
+		return 1
+	}
+	// Match OpenSfM create_submodels.py: K = ceil(num_images / submodel_size).
+	// Overlap (split-overlap) adds neighbor photos to each cluster without changing K.
+	submodels := int(math.Ceil(float64(photoCount) / float64(splitThreshold)))
+	if submodels < 2 {
+		return 2
+	}
+	return submodels
+}
+
+// recommendSplitPlan derives a safe per-chunk photo cap from the RAM budget and current quality tier,
+// then balances chunk sizes across photoCount using OpenSfM's K = ceil(N / split) rule.
+// It depends ONLY on nonSplitRamMaxGB (never on the caller's current split value), so the output is
+// strictly idempotent and cannot oscillate when the UI auto-applies recommendedSplit.
+func recommendSplitPlan(photoCount int, ramBudgetGB float64, nonSplitRamMaxGB float64, rp resolvedParams) (needSplit bool, recSplit int, safeChunk int, reason string) {
+	if photoCount <= 0 {
+		return false, 0, 0, ""
+	}
+	const (
+		minChunk = 150
+		maxChunk = 1500
+	)
+	if ramBudgetGB <= 0 {
+		safeChunk = 350
+	} else {
+		featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul := computeRAMMultipliers(rp)
+		targetRAM := ramBudgetGB * 0.72
+		safeChunk = minChunk
+		for s := minChunk; s <= maxChunk; s += 50 {
+			subRAM := estimateSubmodelRAM(float64(s)*1.15, rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul)
+			if subRAM <= targetRAM {
+				safeChunk = s
+			} else {
+				break
+			}
+		}
+	}
+
+	nonSplitTight := ramBudgetGB > 0 && nonSplitRamMaxGB > ramBudgetGB*0.88
+	if photoCount <= safeChunk && !nonSplitTight {
+		return false, safeChunk, safeChunk, fmt.Sprintf("内存充足（单块安全上限约 %d 张），可不分块直跑", safeChunk)
+	}
+
+	chunks := int(math.Ceil(float64(photoCount) / float64(safeChunk)))
+	if chunks < 2 {
+		chunks = 2
+	}
+	recSplit = int(math.Ceil(float64(photoCount)/float64(chunks)/10.0)) * 10
+	if recSplit < minChunk {
+		recSplit = minChunk
+	}
+	if recSplit > safeChunk {
+		recSplit = safeChunk
+	}
+	estSubmodels := estimateSubmodelCount(photoCount, recSplit)
+	return true, recSplit, safeChunk, fmt.Sprintf("建议按约 %d 张分块（预计 %d 块，均衡防爆内存）", recSplit, estSubmodels)
+}
+
+func estimateNonSplitRAMMax(photoCount int, rp resolvedParams) float64 {
+	if photoCount <= 0 {
+		return 0
+	}
+	n := float64(photoCount)
+	featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul := computeRAMMultipliers(rp)
+	sfmRAM := 2.2 + 7.2*math.Pow(n/463.0, 0.95)*featRAM
+	mvsRAM := (2.8 + 24.5*math.Pow(n/463.0, 0.92)) * pcRAM * octreeRAM * meshRAMFactor
+	texreconRAM := (2.0 + 25.0*math.Pow(n/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
+	nonSplitRAM := math.Max(math.Max(sfmRAM, mvsRAM), texreconRAM) * tilesRAMMul * orthoRAMMul
+	ramMin := round1(math.Max(1.5, nonSplitRAM*0.85))
+	return round1(math.Max(ramMin+0.5, nonSplitRAM*1.12))
+}
+
 func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (minutes, ramPeakGB, diskGB float64, splitActive bool, submodels int, rp resolvedParams) {
 	rp = resolveParams(in)
 	n := float64(in.PhotoCount)
@@ -293,20 +403,13 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 	splitActive = rp.splitEnabled && rp.splitThreshold > 0 && in.PhotoCount > rp.splitThreshold
 	submodels = 1
 	if splitActive {
-		effChunk := math.Max(10.0, float64(rp.splitThreshold)*0.85)
-		submodels = int(math.Ceil(n / effChunk))
-		if submodels < 2 {
-			submodels = 2
-		}
+		submodels = estimateSubmodelCount(in.PhotoCount, rp.splitThreshold)
 		// Anchor: 463 photos, standard, split=250 -> ~89 min (~1.31x), ~12-15 GB RAM
 		splitTimeMul := 1.22 + 0.18*float64(submodels-1)/float64(submodels)
 		minutes *= splitTimeMul
 
 		subPhotos := math.Min(n, float64(rp.splitThreshold)*1.15)
-		subSfmRAM := 2.2 + 7.2*math.Pow(subPhotos/463.0, 0.95)*featRAM
-		subMvsRAM := (2.4 + 14.5*math.Pow(subPhotos/463.0, 0.90)) * pcRAM * octreeRAM * meshRAMFactor
-		subTexreconRAM := (2.0 + 25.0*math.Pow(subPhotos/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
-		subRAM := math.Max(math.Max(subSfmRAM, subMvsRAM), subTexreconRAM) * tilesRAMMul * orthoRAMMul
+		subRAM := estimateSubmodelRAM(subPhotos, rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul)
 		// Anchor: 463 photos, fine (pc-quality=medium), split=250 -> merged classification peaks ~25.4 GB
 		mergeCloudRAM := 2.5 + 11.7*(n/463.0)*pcRAM
 		ramPeakGB = math.Max(subRAM, mergeCloudRAM)
@@ -469,31 +572,42 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 		outputs = append(outputs, "DSM", "DTM", "正射 DOM")
 	}
 
+	ramBudgetForSplit := hw.TotalRAMGB
+	if ramBudgetForSplit > 0 {
+		ramBudgetForSplit = ramBudgetForSplit / float64(parallelTasks)
+	}
+	nonSplitRamMax := estimateNonSplitRAMMax(in.PhotoCount, rp)
+	recNeedSplit, recSplitSize, safeChunkSize, recSplitReason := recommendSplitPlan(in.PhotoCount, ramBudgetForSplit, nonSplitRamMax, rp)
+
 	return TaskEstimate{
-		ModelVersion:      ModelVersion,
-		PhotoCount:        in.PhotoCount,
-		MinMinutes:        minM,
-		MaxMinutes:        maxM,
-		DurationText:      formatMinutesRange(minM, maxM),
-		RamPeakMinGB:      ramMin,
-		RamPeakMaxGB:      ramMax,
-		HostRamGB:         hw.TotalRAMGB,
-		ParallelTasks:     parallelTasks,
-		HostGPU:           hostGPU,
-		HostVRAMGB:        hw.GPUVRAMGB,
-		RamRisk:           ramRisk,
-		RamRiskLabel:      ramRiskLabel,
-		VramAdvice:        vramAdvice,
-		DiskMinGB:         diskMin,
-		DiskMaxGB:         diskMax,
-		PeakDiskMinGB:     peakDiskMin,
-		PeakDiskMaxGB:     peakDiskMax,
-		ExpectedOutputs:   outputs,
-		SplitActive:       splitActive,
-		EstimatedSubmodel: submodels,
-		CalibratedSamples: len(ratios),
-		CalibrationFactor: math.Round(calFactor*100) / 100,
-		Advice:            advice,
+		ModelVersion:           ModelVersion,
+		PhotoCount:             in.PhotoCount,
+		MinMinutes:             minM,
+		MaxMinutes:             maxM,
+		DurationText:           formatMinutesRange(minM, maxM),
+		RamPeakMinGB:           ramMin,
+		RamPeakMaxGB:           ramMax,
+		HostRamGB:              hw.TotalRAMGB,
+		ParallelTasks:          parallelTasks,
+		HostGPU:                hostGPU,
+		HostVRAMGB:             hw.GPUVRAMGB,
+		RamRisk:                ramRisk,
+		RamRiskLabel:           ramRiskLabel,
+		VramAdvice:             vramAdvice,
+		DiskMinGB:              diskMin,
+		DiskMaxGB:              diskMax,
+		PeakDiskMinGB:          peakDiskMin,
+		PeakDiskMaxGB:          peakDiskMax,
+		ExpectedOutputs:        outputs,
+		SplitActive:            splitActive,
+		EstimatedSubmodel:      submodels,
+		RecommendSplit:         recNeedSplit,
+		RecommendedSplit:       recSplitSize,
+		SafeChunkSize:          safeChunkSize,
+		RecommendedSplitReason: recSplitReason,
+		CalibratedSamples:      len(ratios),
+		CalibrationFactor:      math.Round(calFactor*100) / 100,
+		Advice:                 advice,
 	}
 }
 

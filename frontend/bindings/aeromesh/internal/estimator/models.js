@@ -163,6 +163,34 @@ export class TaskEstimate {
              */
             this["estimatedSubmodels"] = 0;
         }
+        if (!("recommendSplit" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["recommendSplit"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["recommendedSplit"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["safeChunkSize"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["recommendedSplitReason"] = undefined;
+        }
         if (!("calibratedSamples" in $$source)) {
             /**
              * @member

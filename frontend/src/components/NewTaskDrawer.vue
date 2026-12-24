@@ -53,7 +53,9 @@ const customOptions = ref({})
 const showAdvanced = ref(false)
 const focusOption = ref('')
 const estimate = ref(null)
+const splitManuallyEdited = ref(false)
 let estimateTimer = null
+let estimateSeq = 0
 
 // Sliding capsule drag state
 const trackRef = ref(null)
@@ -146,12 +148,30 @@ function setCustomOption(name, val) {
   customOptions.value = next
 }
 
+function onManualSplitChange(val) {
+  splitManuallyEdited.value = true
+  setCustomOption('split', val)
+}
+
+function applyRecommendedSplit() {
+  const rec = Number(estimate.value?.recommendedSplit)
+  if (!Number.isFinite(rec) || rec <= 0) return
+  splitManuallyEdited.value = false
+  setCustomOption('split', rec)
+}
+
 function toggleSplit(enabled) {
   const next = { ...(customOptions.value || {}) }
+  splitManuallyEdited.value = false
   if (enabled) {
-    const curSplit = Number(effectiveVal('split'))
-    if (!Number.isFinite(curSplit) || curSplit <= 0 || curSplit >= 999999) {
-      next.split = 250
+    const rec = Number(estimate.value?.recommendedSplit)
+    if (Number.isFinite(rec) && rec > 0) {
+      next.split = rec
+    } else {
+      const curSplit = Number(effectiveVal('split'))
+      if (!Number.isFinite(curSplit) || curSplit <= 0 || curSplit >= 999999) {
+        next.split = 250
+      }
     }
     const curOverlap = Number(effectiveVal('split-overlap'))
     if (!Number.isFinite(curOverlap) || curOverlap <= 0) {
@@ -223,6 +243,7 @@ async function pickPhotoDir() {
   const picked = await store.pickDirectory(photoDir.value)
   if (picked) {
     photoDir.value = picked
+    splitManuallyEdited.value = false
     await scanPhotoCount(picked)
   }
 }
@@ -230,13 +251,24 @@ async function pickPhotoDir() {
 function scheduleEstimate() {
   clearTimeout(estimateTimer)
   if (!photoCount.value || photoCount.value <= 0) {
+    estimateSeq++
     estimate.value = null
     return
   }
+  const reqId = ++estimateSeq
+  const snapCount = photoCount.value
+  const snapPreset = preset.value
+  const snapOpts = { ...(customOptions.value || {}) }
   estimateTimer = setTimeout(async () => {
-    const res = await store.estimateTask(photoCount.value, preset.value, customOptions.value)
-    if (photoCount.value > 0 && res) {
-      estimate.value = res
+    const res = await store.estimateTask(snapCount, snapPreset, snapOpts)
+    if (reqId !== estimateSeq || photoCount.value <= 0 || !res) return
+    estimate.value = res
+    const rec = Number(res.recommendedSplit)
+    if (splitEnabled.value && !splitManuallyEdited.value && Number.isFinite(rec) && rec > 0) {
+      const cur = Number(customOptions.value?.split)
+      if (cur !== rec) {
+        customOptions.value = { ...(customOptions.value || {}), split: rec }
+      }
     }
   }, 150)
 }
@@ -255,6 +287,7 @@ watch(
     if (!ev?.dir) return
     photoDir.value = ev.dir
     photoCount.value = Number(ev.count || 0)
+    splitManuallyEdited.value = false
     scheduleEstimate()
   }
 )
@@ -280,6 +313,7 @@ async function submit(keepOpen) {
   photoDir.value = ''
   photoCount.value = 0
   customOptions.value = {}
+  splitManuallyEdited.value = false
   estimate.value = null
   if (!keepOpen) {
     store.showNewTask = false
@@ -388,7 +422,11 @@ onBeforeUnmount(() => {
           <div>
             <div class="am-row-title">大场景分块（Split / Merge）</div>
             <div class="am-row-desc">
-              {{ splitEnabled ? '已开启：可自由搭配任意质量档位，防大图 OOM' : '400+ 张大图或低内存机器推荐开启（18 张小图可设 10 / 20m 测试）' }}
+              {{
+                splitEnabled
+                  ? '已开启：可自由搭配任意质量档位，防大图 OOM'
+                  : (estimate?.recommendedSplitReason || '按本机内存与照片数自动推荐分块阈值（18 张小图可设 10 / 20m 测试）')
+              }}
             </div>
           </div>
           <n-switch :value="splitEnabled" @update:value="toggleSplit" />
@@ -399,11 +437,11 @@ onBeforeUnmount(() => {
             <span class="am-small am-secondary">分片阈值 (张)</span>
             <n-input-number
               size="small"
-              :value="Number(effectiveVal('split')) || 250"
+              :value="Number(effectiveVal('split')) || estimate?.recommendedSplit || 250"
               :min="10"
               :max="5000"
               :step="10"
-              @update:value="(v) => setCustomOption('split', v)"
+              @update:value="onManualSplitChange"
             />
           </div>
           <div class="am-split-field">
@@ -431,6 +469,17 @@ onBeforeUnmount(() => {
               @update:value="(v) => setCustomOption('merge', v)"
             />
           </div>
+        </div>
+        <div v-if="splitEnabled && estimate?.recommendedSplit > 0" class="am-split-hint-row">
+          <span v-if="!splitManuallyEdited" class="am-split-hint">
+            {{ estimate.recommendedSplitReason || `已按本机内存自动推荐 ${estimate.recommendedSplit} 张` }}
+          </span>
+          <span v-else-if="Number(effectiveVal('split')) !== estimate.recommendedSplit" class="am-split-hint">
+            当前为手动阈值 ·
+            <button type="button" class="am-split-reset-link" @click="applyRecommendedSplit">
+              恢复推荐 ({{ estimate.recommendedSplit }})
+            </button>
+          </span>
         </div>
       </div>
 
@@ -609,5 +658,25 @@ onBeforeUnmount(() => {
 .am-est-advice.danger {
   color: #ff6961;
   background: rgba(255, 69, 58, 0.13);
+}
+.am-split-hint-row {
+  margin-top: 8px;
+  line-height: 1.45;
+}
+.am-split-hint {
+  font-size: 11px;
+  color: var(--am-text-tertiary);
+  line-height: 1.45;
+}
+.am-split-reset-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--am-accent, #0a84ff);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.am-split-reset-link:hover {
+  text-decoration: underline;
 }
 </style>

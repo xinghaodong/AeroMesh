@@ -274,3 +274,100 @@ func TestEstimateParallelQueueRAMBudget(t *testing.T) {
 		t.Fatalf("expected dual-queue 978 fast on 31.3GB (budget 15.65GB/task) to be danger, got %s (max=%.1f)", dual.RamRisk, dual.RamPeakMaxGB)
 	}
 }
+
+func TestRecommendSplitPlanScalesWithRAMAndBalancesChunks(t *testing.T) {
+	laptop := config.HardwareProfile{CPUCores: 16, TotalRAMGB: 32.0, HasGPU: false}
+	server := config.HardwareProfile{CPUCores: 64, TotalRAMGB: 512.0, HasGPU: true, GPUName: "NVIDIA GeForce RTX 4090", GPUCount: 2, GPUVRAMGB: 24.0}
+
+	// 600 fast photos on 32GB laptop fit comfortably in RAM (~15GB max), so no split is required.
+	lapFast600 := Estimate(Input{PhotoCount: 600, Preset: "fast"}, laptop, 15, nil)
+	if lapFast600.RecommendSplit {
+		t.Fatalf("expected 600 fast on 32GB (peak %.1fGB) to not require split, got %+v", lapFast600.RamPeakMaxGB, lapFast600)
+	}
+
+	// 600 standard photos on 32GB laptop should split into 2 balanced submodels (rec=300, K=ceil(600/300)=2).
+	lapStd600 := Estimate(Input{PhotoCount: 600, Preset: "standard"}, laptop, 15, nil)
+	t.Logf("32GB std 600: need=%v rec=%d safe=%d peak=%.1fGB (%s)", lapStd600.RecommendSplit, lapStd600.RecommendedSplit, lapStd600.SafeChunkSize, lapStd600.RamPeakMaxGB, lapStd600.RecommendedSplitReason)
+	if !lapStd600.RecommendSplit || lapStd600.RecommendedSplit != 300 {
+		t.Fatalf("expected 600 standard on 32GB to recommend split=300, got need=%v rec=%d", lapStd600.RecommendSplit, lapStd600.RecommendedSplit)
+	}
+	lapStd600Applied := Estimate(Input{PhotoCount: 600, Preset: "standard", CustomOptions: map[string]any{"split": lapStd600.RecommendedSplit}}, laptop, 15, nil)
+	if lapStd600Applied.EstimatedSubmodel != 2 {
+		t.Fatalf("expected applied recommended split %d on 600 standard to produce 2 submodels, got %d", lapStd600.RecommendedSplit, lapStd600Applied.EstimatedSubmodel)
+	}
+
+	// 974 fast photos on 31.3GB laptop: rec=490 and K=ceil(974/490)=2 (not 3).
+	lap31 := config.HardwareProfile{CPUCores: 18, TotalRAMGB: 31.3, HasGPU: false}
+	lapFast974 := Estimate(Input{PhotoCount: 974, Preset: "fast"}, lap31, 15, nil)
+	if lapFast974.RecommendedSplit != 490 {
+		t.Fatalf("expected 974 fast on 31.3GB to recommend 490, got %d", lapFast974.RecommendedSplit)
+	}
+	lapFast974Applied := Estimate(Input{PhotoCount: 974, Preset: "fast", CustomOptions: map[string]any{"split": lapFast974.RecommendedSplit}}, lap31, 15, nil)
+	if lapFast974Applied.EstimatedSubmodel != 2 {
+		t.Fatalf("expected 974 fast on 31.3GB with recommended split %d to estimate 2 submodels, got %d", lapFast974.RecommendedSplit, lapFast974Applied.EstimatedSubmodel)
+	}
+
+	// 600 standard photos on 512GB server should NOT need splitting.
+	srvStd600 := Estimate(Input{PhotoCount: 600, Preset: "standard"}, server, 24, nil)
+	if srvStd600.RecommendSplit {
+		t.Fatalf("expected 600 standard on 512GB server to not require split, got %+v", srvStd600)
+	}
+
+	// 6000 standard photos on 512GB server: safe=1500, K=4, rec=1500.
+	srvStd6000 := Estimate(Input{PhotoCount: 6000, Preset: "standard"}, server, 24, nil)
+	t.Logf("512GB std 6000: need=%v rec=%d safe=%d (%s)", srvStd6000.RecommendSplit, srvStd6000.RecommendedSplit, srvStd6000.SafeChunkSize, srvStd6000.RecommendedSplitReason)
+	if !srvStd6000.RecommendSplit || srvStd6000.RecommendedSplit != 1500 {
+		t.Fatalf("expected 6000 standard on 512GB to recommend 1500 (4 chunks), got rec=%d safe=%d (%s)",
+			srvStd6000.RecommendedSplit, srvStd6000.SafeChunkSize, srvStd6000.RecommendedSplitReason)
+	}
+	srvStd6000Applied := Estimate(Input{PhotoCount: 6000, Preset: "standard", CustomOptions: map[string]any{"split": 1500}}, server, 24, nil)
+	if srvStd6000Applied.EstimatedSubmodel != 4 {
+		t.Fatalf("expected 6000 with split=1500 to estimate 4 submodels, got %d", srvStd6000Applied.EstimatedSubmodel)
+	}
+
+	// Higher quality tier (fine) on same 32GB host must yield a smaller safeChunkSize than fast.
+	lapFine974 := Estimate(Input{PhotoCount: 974, Preset: "fine"}, laptop, 15, nil)
+	t.Logf("32GB fast 600 safe=%d, std 600 safe=%d, fine 974 safe=%d", lapFast600.SafeChunkSize, lapStd600.SafeChunkSize, lapFine974.SafeChunkSize)
+	if lapFine974.SafeChunkSize >= lapFast600.SafeChunkSize {
+		t.Fatalf("expected fine safeChunkSize (%d) < fast safeChunkSize (%d) on 32GB", lapFine974.SafeChunkSize, lapFast600.SafeChunkSize)
+	}
+
+	// 463 standard photos on 32GB laptop warn on RAM without split, so recommendation must not claim "no split needed".
+	lapStd463 := Estimate(Input{PhotoCount: 463, Preset: "standard"}, laptop, 15, nil)
+	if !lapStd463.RecommendSplit || lapStd463.RecommendedSplit != 240 {
+		t.Fatalf("expected 463 standard on 32GB (risk=%s) to recommend 2-chunk split (240), got need=%v rec=%d", lapStd463.RamRisk, lapStd463.RecommendSplit, lapStd463.RecommendedSplit)
+	}
+	lapStd463Applied := Estimate(Input{PhotoCount: 463, Preset: "standard", CustomOptions: map[string]any{"split": lapStd463.RecommendedSplit}}, laptop, 15, nil)
+	if lapStd463Applied.EstimatedSubmodel != 2 {
+		t.Fatalf("expected applied recommended split %d on 463 standard to produce 2 submodels, got %d", lapStd463.RecommendedSplit, lapStd463Applied.EstimatedSubmodel)
+	}
+
+	// Idempotency guard: applying any split value must NOT oscillate RecommendSplit or RecommendedSplit (prevents UI flicker).
+	for _, tc := range []struct {
+		name  string
+		photo int
+		tier  string
+		hw    config.HardwareProfile
+	}{
+		{"463-std-32GB", 463, "standard", laptop},
+		{"600-std-32GB", 600, "standard", laptop},
+		{"974-fast-31GB", 974, "fast", lap31},
+		{"600-fast-32GB", 600, "fast", laptop},
+	} {
+		base := Estimate(Input{PhotoCount: tc.photo, Preset: tc.tier}, tc.hw, 15, nil)
+		applied := Estimate(Input{PhotoCount: tc.photo, Preset: tc.tier, CustomOptions: map[string]any{"split": base.RecommendedSplit}}, tc.hw, 15, nil)
+		if applied.RecommendSplit != base.RecommendSplit || applied.RecommendedSplit != base.RecommendedSplit {
+			t.Fatalf("%s: recommendation oscillated after applying split=%d: base=(%v,%d) applied=(%v,%d)",
+				tc.name, base.RecommendedSplit, base.RecommendSplit, base.RecommendedSplit, applied.RecommendSplit, applied.RecommendedSplit)
+		}
+		if base.RecommendSplit && applied.EstimatedSubmodel != estimateSubmodelCount(tc.photo, base.RecommendedSplit) {
+			t.Fatalf("%s: submodel count mismatch", tc.name)
+		}
+	}
+
+	// Parallel queue budget narrows safeChunkSize.
+	dualFast := Estimate(Input{PhotoCount: 600, Preset: "fast", ParallelTasks: 2}, laptop, 8, nil)
+	if dualFast.SafeChunkSize > lapFast600.SafeChunkSize {
+		t.Fatalf("expected dual-queue safeChunkSize (%d) <= single-queue (%d)", dualFast.SafeChunkSize, lapFast600.SafeChunkSize)
+	}
+}
