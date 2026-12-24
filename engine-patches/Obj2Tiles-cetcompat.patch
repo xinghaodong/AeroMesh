@@ -1,0 +1,12 @@
+diff --git a/Obj2Tiles/Obj2Tiles.csproj b/Obj2Tiles/Obj2Tiles.csproj
+index daa3836..7bbad21 100644
+--- a/Obj2Tiles/Obj2Tiles.csproj
++++ b/Obj2Tiles/Obj2Tiles.csproj
+@@ -10,6 +10,7 @@
+         <FileVersion>1.12.0</FileVersion>
+         <InvariantGlobalization>true</InvariantGlobalization>
+         <Version>1.12.0</Version>
++        <CETCompat>false</CETCompat>
+     </PropertyGroup>
+ 
+     <ItemGroup>

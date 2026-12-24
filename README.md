@@ -20,7 +20,7 @@
 
 **AeroMesh** 面向**纯内网及本地工作站**测绘场景（**Windows x64 现行可用，Linux / Docker 规划中**）。
 
-主程序与建模引擎（**ODX / NodeODX + Obj2Tiles + PoissonRecon**）解耦分发，开箱提供多任务队列、硬件算力自适应调度、离线地形切片、本地 Cesium 三维预览与后台托盘驻留能力。
+主程序与建模引擎（**ODX + Obj2Tiles + PoissonRecon**，直连 ODX 无需 NodeODX）解耦分发，开箱提供多任务队列、硬件算力自适应调度、离线地形切片、本地 Cesium 三维预览与后台托盘驻留能力。
 
 ---
 
@@ -45,7 +45,7 @@
 - [x] **阶段 2**：引擎清单、在线下载、离线 `.zip` 导入、版本回滚与精简打包脚本
 - [x] **阶段 3**：零 Docker 离线 Quantized-Mesh 地形切片（`internal/terrain`）与正射 DOM 预览
 - [x] **体验升级**：迁移 Wails v3、原生系统通知、系统托盘驻留、内嵌开源字体与宽屏详情页精修
-- [ ] **阶段 4**：高级 ODX 建模参数抽屉
+- [x] **阶段 4**：高级 ODX 建模参数抽屉、大场景分块与资源预估
 - [ ] **阶段 5**：Linux / Docker 引擎适配与 CI/CD 多平台自动化构建发布
 
 ---
@@ -60,13 +60,16 @@ aeromesh/
 ├── openfolder_*.go             # 跨平台打开本地目录（//go:build 条件编译）
 ├── go.mod / go.sum             # Go 模块依赖声明
 ├── Taskfile.yml                # Wails v3 构建与任务编排
+├── engine-patches/             # 受 Git 管理的 ODX Python 补丁与 Obj2Tiles 差异补丁
 ├── scripts/
-│   └── package_engine.ps1      # 精简引擎打包与 engine-manifest.json 生成脚本
+│   ├── package_app.ps1         # 客户端打包与 app-manifest.json 生成脚本
+│   └── package_engine.ps1      # 自动合入补丁、自检、打包引擎与生成 engine-manifest.json
 ├── internal/                   # Go 业务核心包
 │   ├── config/                 # 目录布局、config.json 持久化与硬件算力规划
 │   ├── engine/                 # 引擎生命周期、环境重定位与进程树托管
-│   ├── nodeodx/                # NodeODX HTTP 接口客户端
-│   ├── tasks/                  # 任务队列持久化、上传调度、日志与成果扫描
+│   ├── estimator/              # 耗时、进程峰值内存与磁盘空间预估器
+│   ├── nodeodx/                # ODX 参数选项类型与旧接口兼容层
+│   ├── tasks/                  # 任务队列持久化、直连 ODX 执行、日志节流、清理与成果扫描
 │   ├── updater/                # 清单解析、下载校验与离线解压安装
 │   ├── viewer/                 # 本地离线 Cesium、3D Tiles、DOM 与地形服务
 │   └── terrain/                # 离线 Quantized-Mesh 地形切片（含内嵌 Python 脚本）
@@ -139,4 +142,4 @@ Copyright (C) 2026 xinghaodong
 AeroMesh 采用 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源协议（详见 [LICENSE](LICENSE)），与所调用的 ODX / ODM / NodeODX / Obj2Tiles 建模引擎保持一致。
 
 - 第三方组件与运行库许可证声明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（涵盖 ODX/NodeODX、Obj2Tiles + libktx、PoissonRecon、pymartini、quantized-mesh-encoder、CesiumJS 及 VC++ 运行库）。
-- **引擎 AGPL-3.0 对应源码公开方式**：便携引擎包涉及的修改补丁（`ogctiles.py`、`mesh.py`、`splitmerge.py` 及关闭 `CETCompat` 重编的 `Obj2Tiles v1.12.0` 补丁/对应源码包）随对应 GitHub Release 一同公开提供下载。
+- **引擎 AGPL-3.0 对应源码公开方式**：便携引擎包涉及的 ODX Python 修改补丁与关闭 `CETCompat` 重编的 `Obj2Tiles v1.12.0` 差异补丁已随仓库 [`engine-patches/`](engine-patches/) 公开提供。

@@ -103,6 +103,10 @@ func TestEstimate974FastTexturingRAMAndPeakDisk(t *testing.T) {
 		t.Fatalf("expected 974 fast non-split on 31.3GB to warn due to texrecon memory, got %s (%.1f~%.1f GB)",
 			nonSplit.RamRisk, nonSplit.RamPeakMinGB, nonSplit.RamPeakMaxGB)
 	}
+	if nonSplit.MinMinutes > 125 || nonSplit.MaxMinutes < 120 {
+		t.Fatalf("expected 974 fast CPU-only duration to cover ~120~125m (calibrated on 8184s run minus skipped 2.5D/ortho), got %d~%dm",
+			nonSplit.MinMinutes, nonSplit.MaxMinutes)
+	}
 	if nonSplit.PeakDiskMaxGB < 20.0 {
 		t.Fatalf("expected 974 fast peak disk >= 20GB, got %.1f~%.1f GB", nonSplit.PeakDiskMinGB, nonSplit.PeakDiskMaxGB)
 	}

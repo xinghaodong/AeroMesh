@@ -12,7 +12,7 @@ import (
 )
 
 // ModelVersion identifies the calibrated coefficient table revision.
-const ModelVersion = "2026.12-v2"
+const ModelVersion = "2026.12-v3"
 
 // Input describes a candidate reconstruction task before submission.
 type Input struct {
@@ -170,7 +170,8 @@ func resolveParams(in Input) resolvedParams {
 func pcQualityFactors(q string) (timeMul, ramMul, diskMul float64) {
 	switch q {
 	case "lowest":
-		return 0.50, 0.52, 0.55
+		// Calibrated on 974-photo CPU-only run: 2-pass geometric consistency dominates OpenMVS time even at lowest.
+		return 0.85, 0.52, 0.55
 	case "low":
 		return 1.00, 1.00, 1.00
 	case "medium":
@@ -253,12 +254,14 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 		orthoDiskMul = clamp(math.Pow(orthoRatio, 0.35)*math.Pow(demRatio, 0.15), 0.70, 2.20)
 	}
 
-	// Stage-based additive duration model (anchored at 463 photos, standard preset, 16-thread CPU -> 68.0 min):
-	//   SfM (22% = 14.61m) + MVS/Mesh (46% = 30.54m) + Texturing/3D Tiles (12% = 7.97m) + Ortho/DEM (20% = 13.28m) = 66.40m + 1.6m overhead.
-	// Decomposing by stage prevents multiplicative over-discounting when fast preset lowers downstream parameters.
+	// Stage-based additive duration model (anchored at 463 photos standard CPU -> 68.0m, and 974 photos fast CPU -> ~108m).
+	// Octree/mesh-size affect meshing more than depthmap estimation, so keep them weighted at 15% of MVS time.
 	sfmMin := 14.61 * math.Pow(n/463.0, 1.18) * featTime
-	mvsMin := 30.54 * math.Pow(n/463.0, 1.12) * pcTime * octreeTime * meshTimeFactor
-	tilesMin := 7.97 * math.Pow(n/463.0, 1.05) * meshTimeFactor * tilesTimeMul
+	mvsScale := 0.85 + 0.15*octreeTime*meshTimeFactor
+	mvsMin := 30.54 * math.Pow(n/463.0, 1.18) * pcTime * mvsScale
+	// In 974-photo run, 3D texrecon (~10m) vs Obj2Tiles (~14.9m) splits ~40% / 60%.
+	tilesScale := 0.40 + 0.60*meshTimeFactor*tilesTimeMul
+	tilesMin := 7.97 * math.Pow(n/463.0, 1.12) * tilesScale
 	orthoMin := 13.28 * math.Pow(n/463.0, 1.05) * orthoResTimeMul
 	rawTime := 1.6 + sfmMin + mvsMin + tilesMin + orthoMin
 

@@ -20,7 +20,7 @@
 
 **AeroMesh** targets **air-gapped intranet and local workstation** photogrammetry workflows (**Windows x64 available now; Linux / Docker planned**).
 
-It decouples the desktop shell from the photogrammetry engine runtime (**ODX / NodeODX + Obj2Tiles + PoissonRecon**), providing hardware-aware queueing, offline terrain tiling, local Cesium 3D preview, and background system tray support.
+It decouples the desktop shell from the photogrammetry engine runtime (**ODX + Obj2Tiles + PoissonRecon**, running ODX directly without NodeODX), providing hardware-aware queueing, offline terrain tiling, local Cesium 3D preview, and background system tray support.
 
 ---
 
@@ -45,7 +45,7 @@ It decouples the desktop shell from the photogrammetry engine runtime (**ODX / N
 - [x] **Stage 2**: Engine manifest, online download, offline `.zip` import, version rollback, and trimmed packaging script
 - [x] **Stage 3**: Zero-Docker offline Quantized-Mesh terrain tiling (`internal/terrain`) and orthophoto DOM draping
 - [x] **UX & Platform**: Wails v3 migration, native notifications, system tray, bundled open-source fonts, and wide-screen detail layout polish
-- [ ] **Stage 4**: Advanced ODX reconstruction parameter drawer
+- [x] **Stage 4**: Advanced ODX reconstruction parameter drawer, split/merge, and resource estimator
 - [ ] **Stage 5**: Linux / Docker engine packaging & CI/CD automated multi-platform release builds
 
 ---
@@ -60,13 +60,16 @@ aeromesh/
 ├── openfolder_*.go             # Cross-platform file explorer launcher (//go:build)
 ├── go.mod / go.sum             # Go module manifest
 ├── Taskfile.yml                # Wails v3 build & task configuration
+├── engine-patches/             # Git-tracked ODX Python patches & Obj2Tiles diff patch
 ├── scripts/
-│   └── package_engine.ps1      # Trimmed engine archive & engine-manifest.json generator
+│   ├── package_app.ps1         # Desktop app packager & app-manifest.json generator
+│   └── package_engine.ps1      # Patch sync, self-check, engine archive & manifest generator
 ├── internal/                   # Core Go packages
 │   ├── config/                 # Directory layout, config.json persistence, hardware planner
 │   ├── engine/                 # Engine lifecycle, environment relocation, process supervision
-│   ├── nodeodx/                # NodeODX HTTP API client
-│   ├── tasks/                  # Task queue persistence, upload worker, logs & artifact scanner
+│   ├── estimator/              # Duration, process RAM peak & disk footprint estimator
+│   ├── nodeodx/                # ODX option schema & legacy client compatibility layer
+│   ├── tasks/                  # Task queue persistence, direct ODX runner, log throttling, cleanup & scanner
 │   ├── updater/                # Manifest parser, downloader, checksum verification & installer
 │   ├── viewer/                 # Offline loopback server for Cesium, 3D Tiles, DOM & terrain
 │   └── terrain/                # Offline Quantized-Mesh terrain tiling (embedded Python script)

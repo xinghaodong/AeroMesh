@@ -131,3 +131,49 @@ func TestResolveOfflineZipManifest(t *testing.T) {
 		t.Fatalf("expected per-file manifest to match, got ver=%q sha=%q", ver, sha)
 	}
 }
+
+func TestCollectImagesSubdirsDuplicatesAndNonPhotos(t *testing.T) {
+	root := t.TempDir()
+	mustWrite := func(rel, content string) string {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	p1 := mustWrite("flight1/DJI_0001.JPG", "a")
+	p2 := mustWrite("flight2/dji_0001.jpg", "b")
+	p3 := mustWrite("flight2/正射 样本.JPEG", "c")
+	p4 := mustWrite("misc/top.png", "d")
+	p5 := mustWrite("misc/dem.tif", "e")
+	p6 := mustWrite("misc/extra.TIFF", "f")
+	// Non-photos and hidden/macOS metadata dirs must be ignored
+	mustWrite("flight1/readme.txt", "x")
+	mustWrite("flight1/meta.xml", "x")
+	mustWrite("flight1/video.mp4", "x")
+	mustWrite("flight1/.DS_Store", "x")
+	mustWrite(".hidden/ignored.jpg", "x")
+	mustWrite("__MACOSX/._DJI_0001.JPG", "x")
+
+	got, err := collectImages(root)
+	if err != nil {
+		t.Fatalf("collectImages failed: %v", err)
+	}
+	want := []string{p1, p2, p3, p4, p5, p6}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d images, got %d: %v", len(want), len(got), got)
+	}
+	seen := make(map[string]bool, len(got))
+	for _, p := range got {
+		seen[p] = true
+	}
+	for _, w := range want {
+		if !seen[w] {
+			t.Fatalf("expected %s to be collected, got %v", w, got)
+		}
+	}
+}

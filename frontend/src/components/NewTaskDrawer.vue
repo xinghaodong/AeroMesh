@@ -464,7 +464,7 @@ onBeforeUnmount(() => {
             <span class="am-est-v">{{ estimate.durationText }}</span>
           </div>
           <div class="am-est-item">
-            <span class="am-est-k">峰值内存</span>
+            <span class="am-est-k">进程峰值内存</span>
             <span class="am-est-v">
               {{ estimate.ramPeakMinGb }}~{{ estimate.ramPeakMaxGb }} GB
               <span v-if="estimate.hostRamGb > 0" class="am-secondary">
@@ -494,6 +494,9 @@ onBeforeUnmount(() => {
           <span v-if="estimate.calibratedSamples > 0">
             · 已结合 {{ estimate.calibratedSamples }} 条本机历史校准（×{{ estimate.calibrationFactor }}）
           </span>
+          <div class="am-secondary" style="margin-top: 2px">
+            口径说明：内存仅估算任务进程工作集峰值，不含 Windows 系统及其他常驻软件占用
+          </div>
         </div>
         <div v-if="estimate.advice" class="am-est-advice" :class="estimate.ramRisk">
           <span>{{ estimate.advice }}</span>

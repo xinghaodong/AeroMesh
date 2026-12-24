@@ -22,8 +22,8 @@ type uiLogLimiter struct {
 
 func newUILogLimiter() *uiLogLimiter {
 	return &uiLogLimiter{
-		emitEveryN: 50,
-		emitMinGap: 3 * time.Second,
+		emitEveryN: 200,
+		emitMinGap: 5 * time.Second,
 	}
 }
 
@@ -36,9 +36,10 @@ func isHighFrequencyLogLine(line string) bool {
 		return true
 	}
 	if strings.HasPrefix(trimmed, "-> Converting to glb ") ||
+		strings.HasPrefix(trimmed, "-> [LOD-") ||
 		strings.HasPrefix(trimmed, "--> [LOD-") ||
 		strings.HasPrefix(trimmed, "?> [LOD-") ||
-		strings.HasPrefix(trimmed, "-> Single atlas:") {
+		strings.HasPrefix(trimmed, "Working on atlas ") {
 		return true
 	}
 	return false
@@ -53,7 +54,9 @@ func (l *uiLogLimiter) Allow(line string) bool {
 	defer l.mu.Unlock()
 	l.noisyCount++
 	now := time.Now()
-	if l.noisyCount == 1 || l.noisyCount%l.emitEveryN == 0 || now.Sub(l.lastEmitAt) >= l.emitMinGap {
+	if l.noisyCount == 1 ||
+		now.Sub(l.lastEmitAt) >= l.emitMinGap ||
+		(l.noisyCount%l.emitEveryN == 0 && now.Sub(l.lastEmitAt) >= time.Second) {
 		l.lastEmitAt = now
 		return true
 	}

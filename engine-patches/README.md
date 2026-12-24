@@ -46,7 +46,7 @@
 
 本目录仅覆盖 Python 层补丁；以下组件不随 Git 仓库分发，必要时可在任意具备对应环境的电脑上复现：
 
-- **`Obj2Tiles.exe` + `ktx.dll`**：基于 `OpenDroneMap/Obj2Tiles` 标签 `v1.12.0`（commit `27aa57021942d0175937711ceb05d85611204daa`），在 `Obj2Tiles/Obj2Tiles.csproj` 中增加 `<CETCompat>false</CETCompat>` 后使用 .NET 10 SDK 按 `win-x64.pubxml` 重新发布。
+- **`Obj2Tiles.exe` + `ktx.dll`**：基于 `OpenDroneMap/Obj2Tiles` 标签 `v1.12.0`（commit `27aa57021942d0175937711ceb05d85611204daa`），在 `Obj2Tiles/Obj2Tiles.csproj` 中增加 `<CETCompat>false</CETCompat>`（补丁见同目录 [`Obj2Tiles-cetcompat.patch`](Obj2Tiles-cetcompat.patch)）后使用 .NET 10 SDK 按 `win-x64.pubxml` 重新发布。
 - **`PoissonRecon.exe`**：直接提取自官方 `ODM_Setup_3.6.2.exe`（上游 `mkazhdan/PoissonRecon`）。
 - **OpenMVS 等管线可执行文件**：直接来自官方 `ODX_Setup_3.8.7.exe`。
 - **`odx/venv` 地形依赖**：`pymartini==0.6.0` 与 `quantized-mesh-encoder==0.5.0`。如需在底包 `venv` 中重装，务必先执行 `--dry-run` 确认不会升级 `numpy`（以免破坏 `rasterio`/`osgeo`）：

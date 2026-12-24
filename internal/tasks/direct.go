@@ -270,6 +270,8 @@ func (m *Manager) executeDirectJob(job directJob) {
 		probe := newDepthmapProbe(taskDir, len(job.images))
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		var lastHeartbeatDetail string
+		var lastHeartbeatAt time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -294,6 +296,12 @@ func (m *Manager) executeDirectJob(job directJob) {
 					continue
 				}
 				detail := probe.Poll(isSplit, subIdx)
+				now := time.Now()
+				if shouldEmitDepthmapHeartbeat(detail, lastHeartbeatDetail, now.Sub(lastHeartbeatAt)) {
+					lastHeartbeatDetail = detail
+					lastHeartbeatAt = now
+					writeLog(fmt.Sprintf("[AeroMesh] 稠密点云进度：%s", detail))
+				}
 				if detail == prevDetail {
 					continue
 				}
@@ -459,6 +467,21 @@ func copySingleFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+func shouldEmitDepthmapHeartbeat(detail, lastDetail string, elapsed time.Duration) bool {
+	if detail == "" || detail == lastDetail {
+		return false
+	}
+	if lastDetail == "" {
+		return true
+	}
+	for _, milestone := range []string{"几何优化第 ", "几何优化完成", "点云融合完成", "点云过滤完成"} {
+		if strings.Contains(detail, milestone) && !strings.Contains(lastDetail, milestone) {
+			return true
+		}
+	}
+	return elapsed >= 60*time.Second
 }
 
 func newUUIDv4() string {
