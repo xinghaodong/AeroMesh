@@ -6,11 +6,11 @@
 # ==============================================================================
 
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '',
     [string]$MinEngineVersion = '3.8.7-aeromesh.4',
-    [string]$Notes = 'AeroMesh Windows x64 桌面客户端',
+    [string]$Notes = '',
     [string]$OutDir = '',
-    [string]$ReleaseTag = '',
+    [string]$ReleaseTag = 'engine-3.8.7-aeromesh.5',
     [string]$BaseUrl = '',
     [switch]$SkipBuild
 )
@@ -18,6 +18,21 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $taskfilePath = Join-Path $repoRoot 'Taskfile.yml'
+    if (Test-Path $taskfilePath) {
+        $tfLine = Select-String -Path $taskfilePath -Pattern '^\s*APP_VERSION:\s*"?([^"\s#]+)"?' | Select-Object -First 1
+        if ($tfLine) {
+            $Version = $tfLine.Matches[0].Groups[1].Value.Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw 'Failed to read APP_VERSION from Taskfile.yml; please pass -Version explicitly.'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($Notes)) {
+    $Notes = "AeroMesh v$Version"
+}
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $repoRoot 'dist-app'
 }
@@ -34,7 +49,7 @@ if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
         }
         $BaseUrl = "$origin/releases/download/$ReleaseTag"
     } else {
-        throw '无法自动读取 git origin，请显式传入 -BaseUrl'
+        throw 'Failed to read git origin URL; please pass -BaseUrl explicitly.'
     }
 }
 
@@ -53,7 +68,7 @@ if (-not $SkipBuild) {
 
 $srcExe = Join-Path $repoRoot 'bin\aeromesh.exe'
 if (-not (Test-Path $srcExe)) {
-    throw "未找到编译产物: $srcExe（请先执行 wails3 build 或去掉 -SkipBuild）"
+    throw "Binary not found: $srcExe (run wails3 build first or remove -SkipBuild)"
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -65,7 +80,14 @@ $manifestPath = Join-Path $OutDir 'app-manifest.json'
 Copy-Item -Path $srcExe -Destination $dstExe -Force
 
 $exeInfo = Get-Item $dstExe
-$hash = (Get-FileHash -Path $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+$fs = [System.IO.File]::OpenRead($dstExe)
+try {
+    $hash = ([System.BitConverter]::ToString($sha256.ComputeHash($fs)) -replace '-', '').ToLowerInvariant()
+} finally {
+    $fs.Dispose()
+    $sha256.Dispose()
+}
 
 $manifest = [ordered]@{
     version          = $Version
