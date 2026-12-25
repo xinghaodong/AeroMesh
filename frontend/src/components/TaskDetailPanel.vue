@@ -92,7 +92,13 @@ const artifactItems = computed(() => {
 })
 
 const canPreviewTask = computed(() => !!(store.selectedTask?.has3DTiles || store.selectedTask?.hasSplat))
-const splatFastMode = ref(true)
+const splatFastMode = ref(!store.splatToolchain?.hasGpu)
+
+function handleSplatPopconfirmShow(show) {
+  if (show) {
+    splatFastMode.value = !store.splatToolchain?.hasGpu
+  }
+}
 const splatBtnVisible = computed(() => {
   const t = store.selectedTask
   return !!t && (t.status === 'completed' || t.hasOpenSfM || t.hasSplat || t.splatRunning)
@@ -122,7 +128,7 @@ async function handleGenerateSplat() {
   const t = store.selectedTask
   if (!t) return
   const opts = splatFastMode.value
-    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 3, force: !!t.hasSplat }
+    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 0, force: !!t.hasSplat }
     : { totalSteps: 10000, maxResolution: 1600, shDegree: 3, force: !!t.hasSplat }
   await store.generateSplat(t.id, opts)
 }
@@ -396,6 +402,7 @@ onBeforeUnmount(() => {
                 positive-text="开始生成"
                 negative-text="取消"
                 :disabled="splatBtnDisabled"
+                @update:show="handleSplatPopconfirmShow"
                 @positive-click="handleGenerateSplat"
               >
                 <template #trigger>
@@ -407,7 +414,7 @@ onBeforeUnmount(() => {
                     <span>{{ store.selectedTask.hasSplat ? '重做高斯泼溅' : '生成高斯泼溅' }}</span>
                   </button>
                 </template>
-                <div style="max-width: 280px; font-size: 12px; line-height: 1.5">
+                <div style="min-width: 360px; max-width: 440px; font-size: 12px; line-height: 1.55">
                   <div style="font-weight: 600; margin-bottom: 4px">生成 3DGS 高斯泼溅（可视化层）</div>
                   <div style="color: var(--am-orange); margin-bottom: 6px">
                     定位声明：高斯泼溅仅供可视化展示，不可量测、非测绘成果。
@@ -416,8 +423,11 @@ onBeforeUnmount(() => {
                     未检测到 NVIDIA 独显，将通过 Vulkan/核显慢速运行，建议小场景勾选快速模式。
                   </div>
                   <n-checkbox v-model:checked="splatFastMode" size="small">
-                    快速模式（5,000 步 / 1280px）；不勾选为 10,000 步 / 1600px
+                    快速模式（5,000 步 / 1280px / SH=0）
                   </n-checkbox>
+                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px">
+                    不勾选为 10,000 步 / 1600px / SH=3（独显默认）
+                  </div>
                 </div>
               </n-popconfirm>
             </span>

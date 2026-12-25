@@ -19,29 +19,41 @@ func TestAppTaskSinkDetectFinishedTransitions(t *testing.T) {
 		},
 	}
 
-	got := sink.detectFinishedTransitions([]tasks.TaskRecord{
+	got, justCompleted := sink.detectFinishedTransitions([]tasks.TaskRecord{
 		{ID: "done-old", Name: "历史任务", Status: tasks.StateCompleted},
+		{ID: "cold-boot-done", Name: "启动已有", Status: tasks.StateCompleted},
 		{ID: "run-1", Name: "测区A", Status: tasks.StateCompleted, Has3DTiles: true},
 		{ID: "cancel-1", Name: "取消任务", Status: tasks.StateCanceled},
 		{ID: "failing-1", Name: "测区B", Status: tasks.StateFailed, Error: "disk full"},
 	})
 
-	if len(got) != 2 {
-		t.Fatalf("expected 2 transitions, got %d (%+v)", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 transitions, got %d (%+v)", len(got), got)
 	}
-	if got[0].ID != "run-1" || got[1].ID != "failing-1" {
+	if got[0].ID != "cold-boot-done" || got[1].ID != "run-1" || got[2].ID != "failing-1" {
 		t.Fatalf("unexpected transitioned tasks: %+v", got)
 	}
+	if len(justCompleted) != 1 || justCompleted[0].ID != "run-1" {
+		t.Fatalf("expected only run-1 in justCompleted, got %+v", justCompleted)
+	}
 
-	// Second snapshot with identical terminal states must not re-notify.
-	again := sink.detectFinishedTransitions([]tasks.TaskRecord{
+	// Second snapshot with identical terminal states must not re-notify or auto-start.
+	again, againCompleted := sink.detectFinishedTransitions([]tasks.TaskRecord{
 		{ID: "done-old", Name: "历史任务", Status: tasks.StateCompleted},
+		{ID: "cold-boot-done", Name: "启动已有", Status: tasks.StateCompleted},
 		{ID: "run-1", Name: "测区A", Status: tasks.StateCompleted, Has3DTiles: true},
 		{ID: "cancel-1", Name: "取消任务", Status: tasks.StateCanceled},
 		{ID: "failing-1", Name: "测区B", Status: tasks.StateFailed, Error: "disk full"},
 	})
-	if len(again) != 0 {
-		t.Fatalf("expected 0 duplicate transitions, got %d", len(again))
+	if len(again) != 0 || len(againCompleted) != 0 {
+		t.Fatalf("expected 0 duplicate transitions, got finished=%d completed=%d", len(again), len(againCompleted))
+	}
+
+	if !isOpenSfMOnlyTask(tasks.TaskRecord{CustomOptions: map[string]any{"end-with": "opensfm"}}) {
+		t.Fatal("expected end-with=opensfm to be detected")
+	}
+	if isOpenSfMOnlyTask(tasks.TaskRecord{CustomOptions: map[string]any{"end-with": "odm_postprocess"}}) {
+		t.Fatal("expected end-with=odm_postprocess not to match opensfm-only")
 	}
 }
 

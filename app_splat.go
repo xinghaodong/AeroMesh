@@ -8,6 +8,7 @@ package main
 
 import (
 	"aeromesh/internal/splat"
+	"aeromesh/internal/tasks"
 	"aeromesh/internal/updater"
 	"bufio"
 	"context"
@@ -257,6 +258,51 @@ func (a *App) CancelTaskSplat(taskID string) {
 	if fn != nil {
 		a.tasks.AppendTaskLog(taskID, "[AeroMesh] 正在取消高斯泼溅任务...")
 		fn()
+		return
+	}
+	if rec, ok := a.tasks.Get(taskID); ok && rec.SplatRunning {
+		a.tasks.SetSplatState(taskID, false, "已取消（复位残留状态）")
+		a.tasks.AppendTaskLog(taskID, "[AeroMesh] 未找到活动的高斯进程，已复位残留的运行状态")
+	}
+}
+
+func isOpenSfMOnlyTask(rec tasks.TaskRecord) bool {
+	if rec.CustomOptions == nil {
+		return false
+	}
+	raw, ok := rec.CustomOptions["end-with"]
+	if !ok || raw == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw)), "opensfm")
+}
+
+// maybeAutoStartSplat 在「仅跑空三 (end-with=opensfm)」任务刚完成时自动衔接启动高斯泼溅生成。
+func (a *App) maybeAutoStartSplat(rec tasks.TaskRecord) {
+	if rec.Status != tasks.StateCompleted || !isOpenSfMOnlyTask(rec) {
+		return
+	}
+	if rec.IsSplit || !rec.HasOpenSfM || rec.HasSplat || rec.SplatRunning {
+		return
+	}
+	tc := a.GetSplatToolchainStatus()
+	if !tc.Ready {
+		a.tasks.AppendTaskLog(rec.ID, "[AeroMesh] 空三已完成，但未检测到高斯扩展包，安装后可手动点击「生成高斯泼溅」")
+		return
+	}
+	opts := SplatRunOptions{
+		TotalSteps:    5000,
+		MaxResolution: 1280,
+		SHDegree:      0,
+	}
+	if tc.HasGPU {
+		opts.TotalSteps = 10000
+		opts.MaxResolution = 1600
+		opts.SHDegree = 3
+	}
+	a.tasks.AppendTaskLog(rec.ID, "[AeroMesh] 检测到「仅跑空三」模式已完成，正在自动衔接生成高斯泼溅...")
+	if err := a.GenerateTaskSplat(rec.ID, opts); err != nil {
+		a.tasks.AppendTaskLog(rec.ID, fmt.Sprintf("[AeroMesh] 未自动启动高斯泼溅：%v（可稍后手动点击「生成高斯泼溅」）", err))
 	}
 }
 
@@ -428,11 +474,28 @@ func (a *App) runSplatPipeline(
 		return err
 	}
 
+	tileInputPLY := plyPath
+	if sceneBounds, ok := splat.ComputeReconstructionBounds(rec); ok {
+		filterOpts := splat.BuildSplatClipOptions(sceneBounds)
+		filteredPLY := filepath.Join(exportDir, "filtered.ply")
+		fstats, ferr := splat.FilterPLYOutliers(plyPath, filteredPLY, filterOpts)
+		if ferr != nil {
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 警告：飞点裁剪失败，回退原始 PLY：%v", ferr))
+		} else if fstats.Kept == 0 {
+			a.tasks.AppendTaskLog(taskID, "[AeroMesh] 警告：飞点裁剪后剩余 0 个高斯，回退原始 PLY")
+		} else {
+			dropped := fstats.Total - fstats.Kept
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 已裁剪飞点/雾块高斯 %d 个（保留 %d / %d；越界=%d 透明=%d 超大=%d 无效=%d）",
+				dropped, fstats.Kept, fstats.Total, fstats.DroppedOutside, fstats.DroppedOpacity, fstats.DroppedScale, fstats.DroppedInvalid))
+			tileInputPLY = filteredPLY
+		}
+	}
+
 	// 3. 调用 gotiler 切片 + 精确 ENU→ECEF 配准 + geometricError 兜底
 	a.tasks.AppendTaskLog(taskID, "[AeroMesh] [3/3] 正在调用 gotiler 生成 SPZ 压缩 3D Tiles 1.1 并回写地理配准...")
 	bbox, err := splat.TileSplats(ctx, splat.GoTilerOptions{
 		GotilerExe:   tc.GotilerPath,
-		InputPLY:     plyPath,
+		InputPLY:     tileInputPLY,
 		OutputDir:    stageTilesDir,
 		MaxSHDegree:  shDegree,
 		InputUpAxis:  "z",

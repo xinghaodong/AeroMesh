@@ -571,8 +571,8 @@ onBeforeUnmount(() => {
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between">
           <div>
-            <div class="am-row-title">仅跑空三（供快速生成高斯泼溅）</div>
-            <div class="am-small am-secondary">跳过稠密点云、网格、贴图与正射，仅产出 OpenSfM 位姿（约省 80%+ 时间）</div>
+            <div class="am-row-title">仅跑空三（自动衔接高斯泼溅）</div>
+            <div class="am-small am-secondary">跳过稠密点云、网格、贴图与正射；空三完成后自动调用高斯扩展包生成 SPZ（约省 80%+ 时间）</div>
           </div>
           <n-switch v-model:value="opensfmOnlyEnabled" size="small" />
         </div>

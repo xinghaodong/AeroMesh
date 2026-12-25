@@ -73,18 +73,20 @@ type appTaskSink struct {
 }
 
 func (s *appTaskSink) OnTasksChanged(list []tasks.TaskRecord) {
-	finished := s.detectFinishedTransitions(list)
+	finished, justCompleted := s.detectFinishedTransitions(list)
 	s.app.emitEvent("tasks:updated", list)
 	for _, rec := range finished {
 		s.app.notifyTaskFinished(rec)
 	}
+	for _, rec := range justCompleted {
+		go s.app.maybeAutoStartSplat(rec)
+	}
 }
 
-func (s *appTaskSink) detectFinishedTransitions(list []tasks.TaskRecord) []tasks.TaskRecord {
+func (s *appTaskSink) detectFinishedTransitions(list []tasks.TaskRecord) (finished, justCompleted []tasks.TaskRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := make(map[string]tasks.TaskState, len(list))
-	var finished []tasks.TaskRecord
 	for _, rec := range list {
 		next[rec.ID] = rec.Status
 		prev, seen := s.lastStatus[rec.ID]
@@ -94,9 +96,13 @@ func (s *appTaskSink) detectFinishedTransitions(list []tasks.TaskRecord) []tasks
 		if rec.Status == tasks.StateCompleted || rec.Status == tasks.StateFailed {
 			finished = append(finished, rec)
 		}
+		if seen && rec.Status == tasks.StateCompleted &&
+			(prev == tasks.StateRunning || prev == tasks.StateUploading || prev == tasks.StateQueued || prev == tasks.StateWaiting) {
+			justCompleted = append(justCompleted, rec)
+		}
 	}
 	s.lastStatus = next
-	return finished
+	return finished, justCompleted
 }
 
 func (s *appTaskSink) OnTaskLogs(taskID string, lines []string) {
