@@ -80,6 +80,18 @@ const offlineImportInProgress = computed(() => store.updaterBusy && store.update
 const splatOnlineInProgress = computed(() => store.splatUpdaterBusy && store.splatUpdaterMode === 'online')
 const splatOfflineInProgress = computed(() => store.splatUpdaterBusy && store.splatUpdaterMode === 'offline')
 
+const isSameSplatBuildInstalled = computed(() => {
+  const st = store.splatToolchain
+  const remote = fetchedSplatManifest.value
+  if (!st || st.source !== 'managed' || !remote) return false
+  const localVer = (st.installedVersion || '').trim()
+  const remoteVer = (remote.version || '').trim()
+  if (!localVer || !remoteVer || localVer !== remoteVer) return false
+  const localSha = (st.installedSha256 || '').trim().toLowerCase()
+  const remoteSha = (remote.sha256 || '').trim().toLowerCase()
+  return !localSha || !remoteSha || localSha === remoteSha
+})
+
 watch(
   () => store.showEngineManager,
   async (open) => {
@@ -624,10 +636,17 @@ onBeforeUnmount(() => {
 
         <div v-if="fetchedSplatManifest" style="margin-top: 8px">
           <div class="am-between">
-            <span class="am-row-title">版本 {{ fetchedSplatManifest.version }}</span>
+            <div class="am-row-compact">
+              <span class="am-row-title">版本 {{ fetchedSplatManifest.version }}</span>
+              <span v-if="isSameSplatBuildInstalled" class="am-chip ok">当前已安装</span>
+              <span v-else-if="store.splatToolchain?.source === 'managed'" class="am-chip">远程有更新</span>
+            </div>
             <span class="am-small am-secondary">{{ formatMB(fetchedSplatManifest.size) }}</span>
           </div>
-          <div class="am-action-bar" style="margin-top: 8px">
+          <div v-if="store.splatToolchain?.source === 'local' && !splatOnlineInProgress" class="am-row-desc" style="margin-top: 4px">
+            当前使用本机探测目录，如要统一托管可下载覆盖安装。
+          </div>
+          <div v-if="splatOnlineInProgress || !isSameSplatBuildInstalled" class="am-action-bar" style="margin-top: 8px">
             <template v-if="splatOnlineInProgress">
               <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
               <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineSplatInstall">
@@ -641,7 +660,7 @@ onBeforeUnmount(() => {
               :disabled="store.splatUpdaterBusy"
               @click="store.startOnlineSplatInstall(splatManifestUrl.trim())"
             >
-              {{ store.splatToolchain?.source === 'managed' ? '下载并覆盖安装' : '下载并安装' }}
+              {{ store.splatToolchain?.source === 'managed' ? '更新并覆盖安装' : '下载并安装' }}
             </button>
           </div>
         </div>
