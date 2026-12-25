@@ -166,8 +166,21 @@ func TestBuildBrushCommandIsolatesWorkDirAndRustLog(t *testing.T) {
 		t.Fatalf("cmd.Dir 未隔离到工作目录: got=%s want=%s", cmd.Dir, workDir)
 	}
 	joined := strings.Join(cmd.Args, " ")
-	if !strings.Contains(joined, "--total-train-iters 1000") || !strings.Contains(joined, "--max-splats 500000") {
+	if !strings.Contains(joined, "--total-train-iters 1000") || !strings.Contains(joined, "--max-splats 500000") || !strings.Contains(joined, "--sh-degree 0") {
 		t.Fatalf("Brush 1.0 参数不符合预期: %s", joined)
+	}
+	cmdSH3, err := BuildBrushCommand(context.Background(), BrushOptions{
+		BrushExe:   "brush.exe",
+		DatasetDir: filepath.Join(tmp, "data"),
+		ExportDir:  exportDir,
+		WorkDir:    workDir,
+		SHDegree:   3,
+	})
+	if err != nil {
+		t.Fatalf("BuildBrushCommand(SH=3) 失败: %v", err)
+	}
+	if joined3 := strings.Join(cmdSH3.Args, " "); !strings.Contains(joined3, "--sh-degree 3") {
+		t.Fatalf("SH=3 未透传 --sh-degree 3: %s", joined3)
 	}
 	var foundRustLog bool
 	for _, kv := range cmd.Env {

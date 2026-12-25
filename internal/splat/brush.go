@@ -29,7 +29,7 @@ type BrushOptions struct {
 	MaxSplats     int // 可选：高斯数量上限（--max-splats），0 表示使用 Brush 默认值
 	ExportEvery   int
 	MaxResolution int
-	SHDegree      int
+	SHDegree      int // 0~3；会显式透传 --sh-degree（含 0，避免回落到 Brush 默认的 3）
 	WithViewer    bool
 	RustLog       string
 }
@@ -66,7 +66,7 @@ func BuildBrushCommand(ctx context.Context, opts BrushOptions) (*exec.Cmd, error
 	if opts.MaxResolution > 0 {
 		args = append(args, "--max-resolution", strconv.Itoa(opts.MaxResolution))
 	}
-	if opts.SHDegree >= 0 && opts.SHDegree <= 3 && opts.SHDegree != 0 {
+	if opts.SHDegree >= 0 && opts.SHDegree <= 3 {
 		args = append(args, "--sh-degree", strconv.Itoa(opts.SHDegree))
 	}
 
