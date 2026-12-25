@@ -51,11 +51,11 @@ jobs:
         with:
           workspaces: brush-src
 
-      - name: Build brush_app release binary
+      - name: Build brush release binary
         working-directory: brush-src
         shell: pwsh
         run: |
-          cargo build --release --bin brush_app
+          cargo build --release --bin brush
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package zip and SHA-256
@@ -69,9 +69,9 @@ jobs:
           $pkgDir = Join-Path $outDir "package"
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 
-          $exe = "brush-src\target\release\brush_app.exe"
+          $exe = "brush-src\target\release\brush.exe"
           if (-not (Test-Path $exe)) {
-            throw "brush_app.exe not found at $exe"
+            throw "brush.exe not found at $exe"
           }
           Copy-Item $exe $pkgDir -Force
           foreach ($f in @("LICENSE", "README.md", "CHANGELOG.md")) {
