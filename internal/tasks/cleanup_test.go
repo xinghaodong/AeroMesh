@@ -75,3 +75,57 @@ func TestCleanupIntermediateArtifacts(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupPreservesOpenSfMSplatMetadata(t *testing.T) {
+	dir := t.TempDir()
+
+	keepOpenSfM := []string{
+		filepath.Join("opensfm", "reconstruction.json"),
+		filepath.Join("opensfm", "reference_lla.json"),
+		filepath.Join("opensfm", "reconstruction.topocentric.json"),
+	}
+	for _, rel := range keepOpenSfM {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dropOpenSfM := []string{
+		filepath.Join("opensfm", "undistorted", "images", "a.jpg"),
+		filepath.Join("opensfm", "features", "a.jpg.features.npz"),
+		filepath.Join("opensfm", "matches", "matches.pkl"),
+		filepath.Join("opensfm", "tracks.csv"),
+	}
+	for _, rel := range dropOpenSfM {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := CleanupIntermediateArtifacts(dir)
+	if err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+	if len(res.RemovedEntries) != 4 || res.ReclaimedBytes != 40 {
+		t.Fatalf("unexpected cleanup result: %+v", res)
+	}
+
+	for _, rel := range keepOpenSfM {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Fatalf("expected OpenSfM metadata %s to survive: %v", rel, err)
+		}
+	}
+	for _, rel := range dropOpenSfM {
+		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+			t.Fatalf("expected OpenSfM intermediate %s to be deleted", rel)
+		}
+	}
+}
