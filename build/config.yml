@@ -11,7 +11,7 @@ info:
   description: "AeroMesh 实景三维重建工作台" # The application description
   copyright: "© 2026 XingHaoDong" # Copyright text
   comments: "AeroMesh" # Comments
-  version: "0.1.2" # The application version
+  version: "0.1.3" # The application version
 
 # Dev mode configuration
 dev_mode:

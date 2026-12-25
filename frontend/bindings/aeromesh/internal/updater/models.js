@@ -317,6 +317,97 @@ export class InstallResult {
     }
 }
 
+/**
+ * SplatManifest 描述独立高斯泼溅扩展包（Brush + gotiler + share/）。
+ */
+export class SplatManifest {
+    /**
+     * Creates a new SplatManifest instance.
+     * @param {Partial<SplatManifest>} [$$source = {}] - The source object to create the SplatManifest.
+     */
+    constructor($$source = {}) {
+        if (!("schemaVersion" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["schemaVersion"] = 0;
+        }
+        if (!("version" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["version"] = "";
+        }
+        if (!("platform" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["platform"] = "";
+        }
+        if (!("arch" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["arch"] = "";
+        }
+        if (!("size" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["size"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["unpackedSize"] = undefined;
+        }
+        if (!("sha256" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["sha256"] = "";
+        }
+        if (!("urls" in $$source)) {
+            /**
+             * @member
+             * @type {string[]}
+             */
+            this["urls"] = [];
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["notes"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SplatManifest instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {SplatManifest}
+     */
+    static createFrom($$source = {}) {
+        const $$createField7_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("urls" in $$parsedSource) {
+            $$parsedSource["urls"] = $$createField7_0($$parsedSource["urls"]);
+        }
+        return new SplatManifest(/** @type {Partial<SplatManifest>} */($$parsedSource));
+    }
+}
+
 // Private type creation functions
 const $$createType0 = $Create.Array($Create.Any);
 const $$createType1 = AppManifest.createFrom;

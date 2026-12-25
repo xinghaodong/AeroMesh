@@ -65,12 +65,29 @@ export function CancelEngineInstall() {
 }
 
 /**
+ * CancelSplatPackInstall 取消正在进行的在线下载/安装（保留断点文件）。
+ * @returns {$CancellablePromise<void>}
+ */
+export function CancelSplatPackInstall() {
+    return $Call.ByID(215920375);
+}
+
+/**
  * CancelTask stops a queued or running task.
  * @param {string} taskID
  * @returns {$CancellablePromise<void>}
  */
 export function CancelTask(taskID) {
     return $Call.ByID(840985698, taskID);
+}
+
+/**
+ * CancelTaskSplat 取消正在运行的高斯泼溅生成任务。
+ * @param {string} taskID
+ * @returns {$CancellablePromise<void>}
+ */
+export function CancelTaskSplat(taskID) {
+    return $Call.ByID(4280129386, taskID);
 }
 
 /**
@@ -111,6 +128,14 @@ export function DeleteEngineVersion(version) {
     return $Call.ByID(282165316, version).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType2($result);
     }));
+}
+
+/**
+ * DeleteSplatPack 删除托管安装目录中的单版本高斯扩展包。
+ * @returns {$CancellablePromise<void>}
+ */
+export function DeleteSplatPack() {
+    return $Call.ByID(4126992387);
 }
 
 /**
@@ -166,6 +191,27 @@ export function FetchEngineManifest(manifestURL) {
 }
 
 /**
+ * FetchSplatManifest 拉取远端 splat-manifest.json 清单。
+ * @param {string} manifestURL
+ * @returns {$CancellablePromise<updater$0.SplatManifest>}
+ */
+export function FetchSplatManifest(manifestURL) {
+    return $Call.ByID(2199341296, manifestURL).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType6($result);
+    }));
+}
+
+/**
+ * GenerateTaskSplat 异步基于任务已保留的 opensfm 元数据与原始照片生成 3D Tiles 1.1 高斯泼溅瓦片。
+ * @param {string} taskID
+ * @param {$models.SplatRunOptions} opts
+ * @returns {$CancellablePromise<void>}
+ */
+export function GenerateTaskSplat(taskID, opts) {
+    return $Call.ByID(4165644797, taskID, opts);
+}
+
+/**
  * GenerateTaskTerrain runs zero-Docker Quantized-Mesh terrain tiling asynchronously for a task's DTM/DSM rasters.
  * @param {string} taskID
  * @param {boolean} force
@@ -191,7 +237,7 @@ export function GetEngineVersions() {
  */
 export function GetOptionsCatalog() {
     return $Call.ByID(2571779590).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -201,7 +247,17 @@ export function GetOptionsCatalog() {
  */
 export function GetOverview() {
     return $Call.ByID(3630548360).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
+    }));
+}
+
+/**
+ * GetSplatToolchainStatus 探测本机高斯扩展包（优先托管单版本目录，再回退本机 tools 目录）及 GPU 状态。
+ * @returns {$CancellablePromise<$models.SplatToolchainStatus>}
+ */
+export function GetSplatToolchainStatus() {
+    return $Call.ByID(1750063270).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType9($result);
     }));
 }
 
@@ -212,7 +268,7 @@ export function GetOverview() {
  */
 export function GetTaskLogs(taskID) {
     return $Call.ByID(3316401101, taskID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType10($result);
     }));
 }
 
@@ -223,8 +279,17 @@ export function GetTaskLogs(taskID) {
  */
 export function ImportLocalEngineZip(zipPath) {
     return $Call.ByID(4133003504, zipPath).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType9($result);
+        return $$createType11($result);
     }));
+}
+
+/**
+ * ImportLocalSplatPack 从本地 .zip 离线导入并安装高斯扩展包（适用于无外网服务器）。
+ * @param {string} zipPath
+ * @returns {$CancellablePromise<void>}
+ */
+export function ImportLocalSplatPack(zipPath) {
+    return $Call.ByID(2672648856, zipPath);
 }
 
 /**
@@ -242,7 +307,7 @@ export function InstallVCRedist(installerPath) {
  */
 export function ListTasks() {
     return $Call.ByID(3109076673).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType12($result);
     }));
 }
 
@@ -286,7 +351,7 @@ export function RemoveTask(taskID, deleteFiles) {
  */
 export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove) {
     return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
     }));
 }
 
@@ -307,7 +372,7 @@ export function StartAppSelfUpdate(manifestURL) {
  */
 export function StartEngine() {
     return $Call.ByID(2191237769).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType11($result);
+        return $$createType13($result);
     }));
 }
 
@@ -321,12 +386,21 @@ export function StartEngineOnlineInstall(manifestURL) {
 }
 
 /**
+ * StartSplatPackOnlineInstall 异步下载并安装单版本高斯扩展包（支持断点续传与 SHA-256 校验）。
+ * @param {string} manifestURL
+ * @returns {$CancellablePromise<void>}
+ */
+export function StartSplatPackOnlineInstall(manifestURL) {
+    return $Call.ByID(3281471898, manifestURL);
+}
+
+/**
  * StopEngine terminates the supervised NodeODX process tree.
  * @returns {$CancellablePromise<engine$0.Status>}
  */
 export function StopEngine() {
     return $Call.ByID(2525334883).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType11($result);
+        return $$createType13($result);
     }));
 }
 
@@ -337,7 +411,7 @@ export function StopEngine() {
  */
 export function SwitchEngineVersion(version) {
     return $Call.ByID(1604649801, version).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
     }));
 }
 
@@ -348,9 +422,11 @@ const $$createType2 = $Create.Array($$createType1);
 const $$createType3 = tasks$0.TaskRecord.createFrom;
 const $$createType4 = estimator$0.TaskEstimate.createFrom;
 const $$createType5 = updater$0.EngineManifest.createFrom;
-const $$createType6 = tasks$0.OptionsCatalogResponse.createFrom;
-const $$createType7 = $models.AppOverview.createFrom;
-const $$createType8 = $Create.Array($Create.Any);
-const $$createType9 = updater$0.InstallResult.createFrom;
-const $$createType10 = $Create.Array($$createType3);
-const $$createType11 = engine$0.Status.createFrom;
+const $$createType6 = updater$0.SplatManifest.createFrom;
+const $$createType7 = tasks$0.OptionsCatalogResponse.createFrom;
+const $$createType8 = $models.AppOverview.createFrom;
+const $$createType9 = $models.SplatToolchainStatus.createFrom;
+const $$createType10 = $Create.Array($Create.Any);
+const $$createType11 = updater$0.InstallResult.createFrom;
+const $$createType12 = $Create.Array($$createType3);
+const $$createType13 = engine$0.Status.createFrom;

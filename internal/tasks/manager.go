@@ -69,6 +69,10 @@ type TaskRecord struct {
 	HasTerrainDSM         bool           `json:"hasTerrainDsm"`
 	TerrainSlicing        bool           `json:"terrainSlicing,omitempty"`
 	TerrainError          string         `json:"terrainError,omitempty"`
+	HasOpenSfM            bool           `json:"hasOpenSfM,omitempty"`
+	HasSplat              bool           `json:"hasSplat,omitempty"`
+	SplatRunning          bool           `json:"splatRunning,omitempty"`
+	SplatError            string         `json:"splatError,omitempty"`
 	CustomOptions         map[string]any `json:"customOptions,omitempty"`
 }
 
@@ -582,6 +586,22 @@ func (m *Manager) SetTerrainState(taskID string, slicing bool, errMsg string) {
 	m.notifyChange()
 }
 
+// SetSplatState updates Gaussian splatting generation status, refreshes discovered splat artifacts, and persists state.
+func (m *Manager) SetSplatState(taskID string, running bool, errMsg string) {
+	m.mu.Lock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	rec.SplatRunning = running
+	rec.SplatError = strings.TrimSpace(errMsg)
+	m.refreshArtifactsLocked(rec)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	m.notifyChange()
+}
+
 func (m *Manager) appendLog(taskID, line string) {
 	m.appendLogs(taskID, []string{line})
 }
@@ -693,6 +713,8 @@ func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
 	rec.HasOrthophoto = isFile(filepath.Join(tdir, "odm_orthophoto", "odm_orthophoto.tif"))
 	rec.HasTerrainDTM = isFile(filepath.Join(tdir, "terrain_tiles", "dtm", "layer.json"))
 	rec.HasTerrainDSM = isFile(filepath.Join(tdir, "terrain_tiles", "dsm", "layer.json"))
+	rec.HasOpenSfM = isFile(filepath.Join(tdir, "opensfm", "reconstruction.json")) && isFile(filepath.Join(tdir, "opensfm", "reference_lla.json"))
+	rec.HasSplat = isFile(filepath.Join(tdir, "splat_tiles", "tileset.json"))
 }
 
 func (m *Manager) sortedSnapshotLocked() []TaskRecord {

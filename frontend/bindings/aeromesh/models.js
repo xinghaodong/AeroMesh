@@ -127,6 +127,174 @@ export class AppOverview {
     }
 }
 
+/**
+ * SplatRunOptions 控制桌面端启动高斯泼溅训练与切片的参数。
+ */
+export class SplatRunOptions {
+    /**
+     * Creates a new SplatRunOptions instance.
+     * @param {Partial<SplatRunOptions>} [$$source = {}] - The source object to create the SplatRunOptions.
+     */
+    constructor($$source = {}) {
+        if (!("totalSteps" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["totalSteps"] = 0;
+        }
+        if (!("maxResolution" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["maxResolution"] = 0;
+        }
+        if (!("shDegree" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["shDegree"] = 0;
+        }
+        if (!("maxSplats" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["maxSplats"] = 0;
+        }
+        if (!("force" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["force"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SplatRunOptions instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {SplatRunOptions}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SplatRunOptions(/** @type {Partial<SplatRunOptions>} */($$parsedSource));
+    }
+}
+
+/**
+ * SplatToolchainStatus 描述本机高斯泼溅工具链与显卡可用性。
+ */
+export class SplatToolchainStatus {
+    /**
+     * Creates a new SplatToolchainStatus instance.
+     * @param {Partial<SplatToolchainStatus>} [$$source = {}] - The source object to create the SplatToolchainStatus.
+     */
+    constructor($$source = {}) {
+        if (!("ready" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["ready"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * "managed" | "local" | ""
+             * @member
+             * @type {string | undefined}
+             */
+            this["source"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["installDir"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["installedVersion"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["installedSha256"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["installedSizeBytes"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["brushPath"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["gotilerPath"] = undefined;
+        }
+        if (!("hasGpu" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasGpu"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["gpuName"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["vramGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["message"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SplatToolchainStatus instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {SplatToolchainStatus}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SplatToolchainStatus(/** @type {Partial<SplatToolchainStatus>} */($$parsedSource));
+    }
+}
+
 // Private type creation functions
 const $$createType0 = config$0.AppConfig.createFrom;
 const $$createType1 = config$0.Paths.createFrom;

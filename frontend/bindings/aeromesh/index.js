@@ -8,5 +8,7 @@ export {
 };
 
 export {
-    AppOverview
+    AppOverview,
+    SplatRunOptions,
+    SplatToolchainStatus
 } from "./models.js";

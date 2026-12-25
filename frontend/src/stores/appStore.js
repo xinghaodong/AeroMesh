@@ -4,20 +4,27 @@ import {
   BrowseDirectory,
   CancelAppSelfUpdate,
   CancelEngineInstall,
+  CancelSplatPackInstall,
   CancelTask,
+  CancelTaskSplat,
   CheckAppUpdate,
   ClearTaskLogs,
   CountPhotosInDir,
   DeleteEngineVersion,
+  DeleteSplatPack,
   EnqueueTask,
   EnqueueTaskWithOptions,
   FetchEngineManifest,
+  FetchSplatManifest,
+  GenerateTaskSplat,
   GenerateTaskTerrain,
   GetEngineVersions,
   GetOptionsCatalog,
   GetOverview,
+  GetSplatToolchainStatus,
   GetTaskLogs,
   ImportLocalEngineZip,
+  ImportLocalSplatPack,
   InstallVCRedist,
   OpenFolder,
   OpenTaskPreview,
@@ -26,6 +33,7 @@ import {
   StartAppSelfUpdate,
   StartEngine,
   StartEngineOnlineInstall,
+  StartSplatPackOnlineInstall,
   StopEngine,
   SwitchEngineVersion,
   BrowseArchiveFile
@@ -37,6 +45,12 @@ export const useAppStore = defineStore('aeromesh', () => {
   const isDark = ref(savedTheme ? savedTheme === 'dark' : true)
 
   const overview = ref(null)
+  const splatToolchain = ref(null)
+  const splatUpdaterBusy = ref(false)
+  const splatUpdaterMode = ref('')
+  const splatUpdaterProgress = ref(null)
+  const splatUpdaterError = ref('')
+  const splatUpdaterNotice = ref('')
   const tasks = ref([])
   const selectedTaskId = ref('')
   const logTab = ref('task')
@@ -290,6 +304,99 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
   }
 
+  async function refreshSplatToolchain() {
+    try {
+      splatToolchain.value = await GetSplatToolchainStatus()
+    } catch (err) {
+      splatToolchain.value = { ready: false, message: err?.message || String(err) }
+    }
+  }
+
+  async function generateSplat(id, opts = {}) {
+    if (!id) return ''
+    logTab.value = 'task'
+    try {
+      await GenerateTaskSplat(id, {
+        totalSteps: Number(opts.totalSteps) || 10000,
+        maxResolution: Number(opts.maxResolution) || 1600,
+        shDegree: Number.isFinite(Number(opts.shDegree)) ? Number(opts.shDegree) : 3,
+        maxSplats: Number(opts.maxSplats) || 0,
+        force: Boolean(opts.force)
+      })
+      return ''
+    } catch (err) {
+      const msg = err?.message || String(err)
+      engineLogs.value.push(`[ERROR] 高斯泼溅生成失败: ${msg}`)
+      return msg
+    }
+  }
+
+  async function cancelSplat(id) {
+    if (!id) return
+    try {
+      await CancelTaskSplat(id)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 取消高斯泼溅失败: ${err?.message || err}`)
+    }
+  }
+
+  async function fetchSplatManifest(url) {
+    splatUpdaterError.value = ''
+    return FetchSplatManifest(url)
+  }
+
+  async function startOnlineSplatInstall(url) {
+    splatUpdaterError.value = ''
+    splatUpdaterNotice.value = ''
+    splatUpdaterMode.value = 'online'
+    splatUpdaterBusy.value = true
+    splatUpdaterProgress.value = { phase: 'downloading', percent: 0, message: '准备下载高斯扩展包...' }
+    try {
+      await StartSplatPackOnlineInstall(url)
+    } catch (err) {
+      splatUpdaterBusy.value = false
+      splatUpdaterMode.value = ''
+      splatUpdaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function cancelOnlineSplatInstall() {
+    try {
+      await CancelSplatPackInstall()
+    } catch (err) {
+      splatUpdaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function importLocalSplatPack(zipPath) {
+    splatUpdaterError.value = ''
+    splatUpdaterNotice.value = ''
+    splatUpdaterMode.value = 'offline'
+    splatUpdaterBusy.value = true
+    splatUpdaterProgress.value = { phase: 'verifying', percent: 0, message: '准备离线导入高斯扩展包...' }
+    try {
+      await ImportLocalSplatPack(zipPath)
+    } catch (err) {
+      splatUpdaterBusy.value = false
+      splatUpdaterMode.value = ''
+      splatUpdaterError.value = err?.message || String(err)
+    }
+  }
+
+  async function deleteSplatPack() {
+    splatUpdaterError.value = ''
+    splatUpdaterNotice.value = ''
+    try {
+      await DeleteSplatPack()
+      splatUpdaterNotice.value = '已清理高斯扩展包'
+      await refreshSplatToolchain()
+      return true
+    } catch (err) {
+      splatUpdaterError.value = err?.message || String(err)
+      return false
+    }
+  }
+
   async function clearCurrentLogs() {
     if (logTab.value === 'engine') {
       engineLogs.value = []
@@ -525,6 +632,22 @@ export const useAppStore = defineStore('aeromesh', () => {
         updaterMode.value = ''
         updaterError.value = String(msg || '引擎安装失败')
       })
+      Events.On('splat-updater:progress', (ev) => {
+        splatUpdaterProgress.value = ev?.data || null
+      })
+      Events.On('splat-updater:done', async (ev) => {
+        const res = ev?.data
+        splatUpdaterBusy.value = false
+        splatUpdaterMode.value = ''
+        splatUpdaterProgress.value = { phase: 'done', version: res?.version, percent: 100, message: '高斯扩展包已就绪' }
+        splatUpdaterNotice.value = `高斯扩展包 ${res?.version || ''} 安装成功`
+        await refreshSplatToolchain()
+      })
+      Events.On('splat-updater:error', (ev) => {
+        splatUpdaterBusy.value = false
+        splatUpdaterMode.value = ''
+        splatUpdaterError.value = String(ev?.data || '高斯扩展包安装失败')
+      })
       Events.On('wails:updater:check-started', () => {
         if (appUpdateBusy.value) appUpdatePhase.value = 'checking'
       })
@@ -579,6 +702,12 @@ export const useAppStore = defineStore('aeromesh', () => {
   return {
     isDark,
     overview,
+    splatToolchain,
+    splatUpdaterBusy,
+    splatUpdaterMode,
+    splatUpdaterProgress,
+    splatUpdaterError,
+    splatUpdaterNotice,
     tasks,
     selectedTaskId,
     selectedTask,
@@ -628,6 +757,14 @@ export const useAppStore = defineStore('aeromesh', () => {
     openFolder,
     openPreview,
     generateTerrain,
+    refreshSplatToolchain,
+    generateSplat,
+    cancelSplat,
+    fetchSplatManifest,
+    startOnlineSplatInstall,
+    cancelOnlineSplatInstall,
+    importLocalSplatPack,
+    deleteSplatPack,
     clearCurrentLogs,
     refreshEngineVersions,
     pickArchiveFile,

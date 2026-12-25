@@ -59,9 +59,11 @@ type App struct {
 	viewer             *viewer.Server
 	tasks              *tasks.Manager
 	installCancel      context.CancelFunc
+	splatInstallCancel context.CancelFunc
 	appUpdateCancel    context.CancelFunc
 	appUpdaterProvider *updater.ManifestProvider
 	terrainCancels     map[string]context.CancelFunc
+	splatCancels       map[string]context.CancelFunc
 }
 
 type appTaskSink struct {
@@ -129,6 +131,7 @@ func NewApp(embeddedAssets embed.FS) *App {
 		backend:        engine.NewDirectODXBackend(),
 		viewer:         viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
 		terrainCancels: make(map[string]context.CancelFunc),
+		splatCancels:   make(map[string]context.CancelFunc),
 	}
 	sink := &appTaskSink{
 		app:        a,
@@ -248,8 +251,8 @@ func (a *App) activeWorkSummary() (taskCount, terrainCount int, installing bool)
 		}
 	}
 	a.mu.Lock()
-	terrainCount = len(a.terrainCancels)
-	installing = a.installCancel != nil
+	terrainCount = len(a.terrainCancels) + len(a.splatCancels)
+	installing = a.installCancel != nil || a.splatInstallCancel != nil
 	a.mu.Unlock()
 	return taskCount, terrainCount, installing
 }
@@ -300,10 +303,18 @@ func (a *App) ServiceStartup(_ context.Context, _ application.ServiceOptions) er
 //wails:ignore
 func (a *App) ServiceShutdown() error {
 	a.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(a.terrainCancels))
+	cancels := make([]context.CancelFunc, 0, len(a.terrainCancels)+len(a.splatCancels))
 	for id, fn := range a.terrainCancels {
 		cancels = append(cancels, fn)
 		delete(a.terrainCancels, id)
+	}
+	for id, fn := range a.splatCancels {
+		cancels = append(cancels, fn)
+		delete(a.splatCancels, id)
+	}
+	if a.splatInstallCancel != nil {
+		cancels = append(cancels, a.splatInstallCancel)
+		a.splatInstallCancel = nil
 	}
 	a.mu.Unlock()
 	for _, fn := range cancels {

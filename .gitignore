@@ -5,6 +5,7 @@ frontend/dist
 frontend/node_modules
 dist-engine
 dist-app
+dist-splat
 frontend/package.json.md5
 __pycache__/
 *.pyc

@@ -120,6 +120,13 @@ const splitEnabled = computed(() => {
   return Number.isFinite(n) && n > 0 && n < 999999
 })
 
+const opensfmOnlyEnabled = computed({
+  get: () => effectiveVal('end-with') === 'opensfm',
+  set: (val) => {
+    setCustomOption('end-with', val ? 'opensfm' : null)
+  }
+})
+
 const overrideCount = computed(() => Object.keys(customOptions.value || {}).length)
 
 function selectPreset(next) {
@@ -558,6 +565,16 @@ onBeforeUnmount(() => {
           >
             一键分块
           </button>
+        </div>
+      </div>
+
+      <div class="am-group-card am-card-pad" style="margin-top: 12px">
+        <div class="am-between">
+          <div>
+            <div class="am-row-title">仅跑空三（供快速生成高斯泼溅）</div>
+            <div class="am-small am-secondary">跳过稠密点云、网格、贴图与正射，仅产出 OpenSfM 位姿（约省 80%+ 时间）</div>
+          </div>
+          <n-switch v-model:value="opensfmOnlyEnabled" size="small" />
         </div>
       </div>
 

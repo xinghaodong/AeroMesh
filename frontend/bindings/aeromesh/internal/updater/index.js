@@ -6,5 +6,6 @@ export {
     AppManifest,
     AppUpdateCheck,
     EngineManifest,
-    InstallResult
+    InstallResult,
+    SplatManifest
 } from "./models.js";

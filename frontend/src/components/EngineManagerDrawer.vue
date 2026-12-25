@@ -14,11 +14,18 @@ const DEFAULT_APP_RELEASES_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
   '/latest/download/engine-manifest.json',
   ''
 )
+const DEFAULT_SPLAT_MANIFEST_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
+  '/engine-manifest.json',
+  '/splat-manifest.json'
+)
 
 const store = useAppStore()
 const message = useMessage()
 const manifestUrl = ref(DEFAULT_ENGINE_MANIFEST_URL)
 const fetchedManifest = ref(null)
+const splatManifestUrl = ref(DEFAULT_SPLAT_MANIFEST_URL)
+const fetchedSplatManifest = ref(null)
+const splatOfflineZipPath = ref('')
 const appManifestUrl = ref(DEFAULT_APP_MANIFEST_URL)
 const checkingAppUpdate = ref(false)
 const offlineZipPath = ref('')
@@ -70,13 +77,16 @@ const isSameBuildInstalled = computed(() => {
 
 const onlineDownloadInProgress = computed(() => store.updaterBusy && store.updaterMode === 'online')
 const offlineImportInProgress = computed(() => store.updaterBusy && store.updaterMode === 'offline')
+const splatOnlineInProgress = computed(() => store.splatUpdaterBusy && store.splatUpdaterMode === 'online')
+const splatOfflineInProgress = computed(() => store.splatUpdaterBusy && store.splatUpdaterMode === 'offline')
 
 watch(
   () => store.showEngineManager,
   async (open) => {
     if (open) {
       store.updaterError = ''
-      await store.refreshEngineVersions()
+      store.splatUpdaterError = ''
+      await Promise.all([store.refreshEngineVersions(), store.refreshSplatToolchain()])
     }
   }
 )
@@ -108,10 +118,53 @@ async function handleImportZip() {
   await store.importLocalEngine(offlineZipPath.value)
 }
 
+async function handleCheckSplatManifest() {
+  if (!splatManifestUrl.value.trim()) {
+    store.splatUpdaterError = '请输入 splat-manifest.json 地址'
+    return
+  }
+  try {
+    fetchedSplatManifest.value = await store.fetchSplatManifest(splatManifestUrl.value.trim())
+  } catch (err) {
+    store.splatUpdaterError = err?.message || String(err)
+  }
+}
+
+async function handlePickSplatZip() {
+  const picked = await store.pickArchiveFile()
+  if (picked) splatOfflineZipPath.value = picked
+}
+
+async function handleImportSplatZip() {
+  if (!splatOfflineZipPath.value) return
+  await store.importLocalSplatPack(splatOfflineZipPath.value)
+}
+
+function resetSplatManifestUrl() {
+  splatManifestUrl.value = DEFAULT_SPLAT_MANIFEST_URL
+}
+
 async function handleOpenFolder(dir) {
   store.updaterError = ''
   const errMsg = await store.openFolder(dir)
   if (errMsg) store.updaterError = `打开目录失败：${errMsg}`
+}
+
+async function handleOpenSplatFolder() {
+  store.splatUpdaterError = ''
+  const st = store.splatToolchain
+  let target = ''
+  if (st?.source === 'managed' && st?.installDir) {
+    target = `${st.installDir}\\current`
+  } else if (st?.brushPath) {
+    const idx = Math.max(st.brushPath.lastIndexOf('\\'), st.brushPath.lastIndexOf('/'))
+    target = idx > 0 ? st.brushPath.slice(0, idx) : st.brushPath
+  } else {
+    target = st?.installDir || ''
+  }
+  if (!target) return
+  const errMsg = await store.openFolder(target)
+  if (errMsg) store.splatUpdaterError = `打开目录失败：${errMsg}`
 }
 
 function resetManifestUrl() {
@@ -487,6 +540,145 @@ onBeforeUnmount(() => {
           <template v-else>
             当前已是最新版本
           </template>
+        </div>
+      </div>
+
+      <div class="am-section-title" style="margin-top: 14px">五、高斯泼溅扩展包（Brush + gotiler）</div>
+      <div class="am-group-card am-card-pad">
+        <n-alert v-if="store.splatUpdaterError" type="error" :bordered="false" style="margin-bottom: 10px">
+          {{ store.splatUpdaterError }}
+        </n-alert>
+        <n-alert v-if="store.splatUpdaterNotice" type="success" :bordered="false" style="margin-bottom: 10px">
+          {{ store.splatUpdaterNotice }}
+        </n-alert>
+
+        <div class="am-between" style="margin-bottom: 8px; gap: 8px">
+          <div style="min-width: 0; flex: 1">
+            <div class="am-row-compact">
+              <span class="am-row-title">
+                {{
+                  store.splatToolchain?.source === 'managed'
+                    ? `已安装：${store.splatToolchain.installedVersion}`
+                    : store.splatToolchain?.ready
+                      ? '已检测到本机工具目录'
+                      : '尚未安装'
+                }}
+              </span>
+              <span v-if="store.splatToolchain?.ready" class="am-chip ok">可用</span>
+              <span v-else class="am-chip">未就绪</span>
+            </div>
+            <div v-if="store.splatToolchain?.source === 'managed'" class="am-row-desc am-mono" style="word-break: break-all">
+              {{ formatMB(store.splatToolchain.installedSizeBytes) }} · {{ store.splatToolchain.installDir }}\current
+            </div>
+            <div v-else-if="store.splatToolchain?.brushPath" class="am-row-desc am-mono" style="word-break: break-all">
+              {{ store.splatToolchain.brushPath }}
+            </div>
+            <div v-else class="am-row-desc">
+              单版本独立安装（不改动 ODX 引擎包），供 3DGS 可视化层使用
+            </div>
+          </div>
+          <div class="am-row-compact" style="flex-shrink: 0">
+            <button
+              v-if="store.splatToolchain?.ready"
+              type="button"
+              class="am-pill-btn"
+              @click="handleOpenSplatFolder"
+            >
+              打开目录
+            </button>
+            <n-popconfirm
+              v-if="store.splatToolchain?.source === 'managed'"
+              placement="top-end"
+              positive-text="确认清理"
+              negative-text="取消"
+              :positive-button-props="{ type: 'error', size: 'tiny' }"
+              :negative-button-props="{ size: 'tiny' }"
+              @positive-click="store.deleteSplatPack()"
+            >
+              <template #trigger>
+                <button type="button" class="am-pill-btn danger" :disabled="store.splatUpdaterBusy">清理</button>
+              </template>
+              确认删除已安装的高斯泼溅扩展包（{{ formatMB(store.splatToolchain.installedSizeBytes) }}）？
+            </n-popconfirm>
+          </div>
+        </div>
+
+        <div class="am-divider" style="margin: 10px 0"></div>
+
+        <div class="am-row-desc" style="margin-bottom: 6px">在线拉取清单安装（支持断点续传）</div>
+        <div class="am-path-control">
+          <n-input v-model:value="splatManifestUrl" size="small" :placeholder="DEFAULT_SPLAT_MANIFEST_URL" />
+          <button
+            v-if="splatManifestUrl.trim() !== DEFAULT_SPLAT_MANIFEST_URL"
+            type="button"
+            class="am-pill-btn"
+            :disabled="store.splatUpdaterBusy"
+            @click="resetSplatManifestUrl"
+          >
+            默认地址
+          </button>
+          <button type="button" class="am-pill-btn" :disabled="store.splatUpdaterBusy" @click="handleCheckSplatManifest">
+            拉取清单
+          </button>
+        </div>
+
+        <div v-if="fetchedSplatManifest" style="margin-top: 8px">
+          <div class="am-between">
+            <span class="am-row-title">版本 {{ fetchedSplatManifest.version }}</span>
+            <span class="am-small am-secondary">{{ formatMB(fetchedSplatManifest.size) }}</span>
+          </div>
+          <div class="am-action-bar" style="margin-top: 8px">
+            <template v-if="splatOnlineInProgress">
+              <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
+              <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineSplatInstall">
+                暂停下载
+              </button>
+            </template>
+            <button
+              v-else
+              type="button"
+              class="am-pill-btn solid-accent"
+              :disabled="store.splatUpdaterBusy"
+              @click="store.startOnlineSplatInstall(splatManifestUrl.trim())"
+            >
+              {{ store.splatToolchain?.source === 'managed' ? '下载并覆盖安装' : '下载并安装' }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="store.splatUpdaterBusy && store.splatUpdaterProgress" style="margin-top: 8px">
+          <div class="am-between am-small am-secondary">
+            <span>{{ store.splatUpdaterProgress.message || store.splatUpdaterProgress.phase }}</span>
+            <span v-if="store.splatUpdaterProgress.total > 0">
+              {{ formatMB(store.splatUpdaterProgress.downloaded) }} / {{ formatMB(store.splatUpdaterProgress.total) }}
+              <template v-if="store.splatUpdaterProgress.speedMBps > 0">
+                ({{ store.splatUpdaterProgress.speedMBps.toFixed(1) }} MB/s)
+              </template>
+            </span>
+          </div>
+          <n-progress
+            type="line"
+            :show-indicator="false"
+            :height="6"
+            :percentage="Math.round(store.splatUpdaterProgress.percent || 0)"
+            style="margin-top: 6px"
+          />
+        </div>
+
+        <div class="am-divider" style="margin: 10px 0"></div>
+
+        <div class="am-row-desc" style="margin-bottom: 6px">内网 / 服务器离线导入 (.zip)</div>
+        <div class="am-path-control">
+          <n-input v-model:value="splatOfflineZipPath" size="small" placeholder="选择 aeromesh-splat-*.zip..." />
+          <button type="button" class="am-pill-btn" :disabled="store.splatUpdaterBusy" @click="handlePickSplatZip">浏览</button>
+          <button
+            type="button"
+            class="am-pill-btn solid-accent"
+            :disabled="!splatOfflineZipPath || store.splatUpdaterBusy"
+            @click="handleImportSplatZip"
+          >
+            {{ splatOfflineInProgress ? '导入中...' : '离线导入' }}
+          </button>
         </div>
       </div>
     </n-drawer-content>

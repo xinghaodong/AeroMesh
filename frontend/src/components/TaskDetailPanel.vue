@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AddOutline,
   CheckmarkOutline,
@@ -82,12 +82,53 @@ const artifactItems = computed(() => {
   if (!t) return []
   return [
     { key: '3dtiles', label: '3D Tiles (KTX2)', ok: !!t.has3DTiles, action: () => store.openPreview(t.id), tip: '点击打开浏览器三维预览' },
+    { key: 'splat', label: '高斯泼溅 (SPZ)', ok: !!t.hasSplat, action: () => store.openPreview(t.id), tip: '仅可视化展示 · 不可量测，点击打开预览' },
     { key: 'dsm', label: 'DSM', ok: !!t.hasDsm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
     { key: 'dtm', label: 'DTM', ok: !!t.hasDtm, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
     { key: 'dom', label: '正射 DOM', ok: !!t.hasOrthophoto, action: () => store.openFolder(t.outputDir), tip: '点击打开成果目录' },
     { key: 'terrain-dtm', label: '地形 DTM', ok: !!t.hasTerrainDtm, action: () => store.openPreview(t.id), tip: '已切片，点击预览' },
     { key: 'terrain-dsm', label: '地形 DSM', ok: !!t.hasTerrainDsm, action: () => store.openPreview(t.id), tip: '已切片，点击预览' }
   ]
+})
+
+const canPreviewTask = computed(() => !!(store.selectedTask?.has3DTiles || store.selectedTask?.hasSplat))
+const splatFastMode = ref(true)
+const splatBtnVisible = computed(() => {
+  const t = store.selectedTask
+  return !!t && (t.status === 'completed' || t.hasOpenSfM || t.hasSplat || t.splatRunning)
+})
+const splatBtnDisabled = computed(() => {
+  const t = store.selectedTask
+  if (!t) return true
+  if (t.splatRunning) return false
+  if (t.isSplit) return true
+  if (!t.hasOpenSfM) return true
+  if (hasRunningModelingTask.value) return true
+  if (!store.splatToolchain?.ready) return true
+  return false
+})
+const splatBtnTooltip = computed(() => {
+  const t = store.selectedTask
+  if (!t || t.splatRunning) return ''
+  if (t.isSplit) return '当前一期仅支持未分块任务生成高斯泼溅'
+  if (!t.hasOpenSfM) return '缺少 opensfm/reconstruction.json 或 reference_lla.json'
+  if (hasRunningModelingTask.value) return '当前有建模任务正在运行，请等待完成后再生成高斯泼溅'
+  if (!store.splatToolchain?.ready) return store.splatToolchain?.message || '未检测到 brush.exe 或 gotiler.exe'
+  return ''
+})
+const splatNoGpuWarning = computed(() => !store.splatToolchain?.hasGpu)
+
+async function handleGenerateSplat() {
+  const t = store.selectedTask
+  if (!t) return
+  const opts = splatFastMode.value
+    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 3, force: !!t.hasSplat }
+    : { totalSteps: 10000, maxResolution: 1600, shDegree: 3, force: !!t.hasSplat }
+  await store.generateSplat(t.id, opts)
+}
+
+onMounted(() => {
+  store.refreshSplatToolchain()
 })
 
 const hasDem = computed(() => !!(store.selectedTask?.hasDtm || store.selectedTask?.hasDsm))
@@ -295,6 +336,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="store.selectedTask.error" class="am-err-text">{{ store.selectedTask.error }}</div>
         <div v-if="store.selectedTask.terrainError" class="am-err-text">地形切片失败：{{ store.selectedTask.terrainError }}</div>
+        <div v-if="store.selectedTask.splatError" class="am-err-text">高斯泼溅：{{ store.selectedTask.splatError }}</div>
         <div v-if="removeError" class="am-err-text">{{ removeError }}</div>
       </div>
 
@@ -302,8 +344,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="am-pill-btn"
-          :class="{ 'solid-accent': store.selectedTask.has3DTiles }"
-          :disabled="!store.selectedTask.has3DTiles"
+          :class="{ 'solid-accent': canPreviewTask }"
+          :disabled="!canPreviewTask"
           @click="store.openPreview(store.selectedTask.id)"
         >
           <n-icon size="13"><CubeOutline /></n-icon>
@@ -313,7 +355,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="am-pill-btn"
-          :class="{ 'solid-accent': !store.selectedTask.has3DTiles && !!store.selectedTask.outputDir }"
+          :class="{ 'solid-accent': !canPreviewTask && !!store.selectedTask.outputDir }"
           :disabled="!store.selectedTask.outputDir"
           @click="store.openFolder(store.selectedTask.outputDir)"
         >
@@ -335,6 +377,52 @@ onBeforeUnmount(() => {
             </span>
           </template>
           {{ terrainBtnTooltip }}
+        </n-tooltip>
+
+        <button
+          v-if="store.selectedTask.splatRunning"
+          type="button"
+          class="am-pill-btn danger"
+          @click="store.cancelSplat(store.selectedTask.id)"
+        >
+          <span class="am-spin"></span>
+          <span>取消高斯</span>
+        </button>
+        <n-tooltip v-else-if="splatBtnVisible" :disabled="!splatBtnTooltip" placement="top">
+          <template #trigger>
+            <span style="display: inline-flex">
+              <n-popconfirm
+                placement="top"
+                positive-text="开始生成"
+                negative-text="取消"
+                :disabled="splatBtnDisabled"
+                @positive-click="handleGenerateSplat"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="am-pill-btn"
+                    :disabled="splatBtnDisabled"
+                  >
+                    <span>{{ store.selectedTask.hasSplat ? '重做高斯泼溅' : '生成高斯泼溅' }}</span>
+                  </button>
+                </template>
+                <div style="max-width: 280px; font-size: 12px; line-height: 1.5">
+                  <div style="font-weight: 600; margin-bottom: 4px">生成 3DGS 高斯泼溅（可视化层）</div>
+                  <div style="color: var(--am-orange); margin-bottom: 6px">
+                    定位声明：高斯泼溅仅供可视化展示，不可量测、非测绘成果。
+                  </div>
+                  <div v-if="splatNoGpuWarning" style="color: var(--am-orange); margin-bottom: 6px">
+                    未检测到 NVIDIA 独显，将通过 Vulkan/核显慢速运行，建议小场景勾选快速模式。
+                  </div>
+                  <n-checkbox v-model:checked="splatFastMode" size="small">
+                    快速模式（5,000 步 / 1280px）；不勾选为 10,000 步 / 1600px
+                  </n-checkbox>
+                </div>
+              </n-popconfirm>
+            </span>
+          </template>
+          {{ splatBtnTooltip }}
         </n-tooltip>
 
         <span class="am-action-spacer"></span>

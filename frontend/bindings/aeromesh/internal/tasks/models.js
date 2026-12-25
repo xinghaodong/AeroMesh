@@ -457,6 +457,34 @@ export class TaskRecord {
         if (/** @type {any} */(false)) {
             /**
              * @member
+             * @type {boolean | undefined}
+             */
+            this["hasOpenSfM"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["hasSplat"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["splatRunning"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["splatError"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
              * @type {{ [_ in string]?: any } | undefined}
              */
             this["customOptions"] = undefined;
@@ -471,10 +499,10 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
-        const $$createField30_0 = $$createType5;
+        const $$createField34_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("customOptions" in $$parsedSource) {
-            $$parsedSource["customOptions"] = $$createField30_0($$parsedSource["customOptions"]);
+            $$parsedSource["customOptions"] = $$createField34_0($$parsedSource["customOptions"]);
         }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }
