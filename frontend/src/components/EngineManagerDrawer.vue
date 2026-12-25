@@ -4,20 +4,19 @@ import { useMessage } from 'naive-ui'
 import { Browser } from '@wailsio/runtime'
 import { useAppStore } from '../stores/appStore'
 
-const DEFAULT_ENGINE_MANIFEST_URL =
-  'https://github.com/xinghaodong/AeroMesh/releases/latest/download/engine-manifest.json'
-const DEFAULT_APP_MANIFEST_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
-  '/engine-manifest.json',
-  '/app-manifest.json'
-)
-const DEFAULT_APP_RELEASES_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
-  '/latest/download/engine-manifest.json',
-  ''
-)
-const DEFAULT_SPLAT_MANIFEST_URL = DEFAULT_ENGINE_MANIFEST_URL.replace(
-  '/engine-manifest.json',
-  '/splat-manifest.json'
-)
+const IS_OFFLINE_BUILD = import.meta.env.VITE_OFFLINE_BUILD === 'true'
+const DEFAULT_ENGINE_MANIFEST_URL = IS_OFFLINE_BUILD
+  ? ''
+  : 'https://github.com/xinghaodong/AeroMesh/releases/latest/download/engine-manifest.json'
+const DEFAULT_APP_MANIFEST_URL = IS_OFFLINE_BUILD
+  ? ''
+  : DEFAULT_ENGINE_MANIFEST_URL.replace('/engine-manifest.json', '/app-manifest.json')
+const DEFAULT_APP_RELEASES_URL = IS_OFFLINE_BUILD
+  ? ''
+  : DEFAULT_ENGINE_MANIFEST_URL.replace('/latest/download/engine-manifest.json', '')
+const DEFAULT_SPLAT_MANIFEST_URL = IS_OFFLINE_BUILD
+  ? ''
+  : DEFAULT_ENGINE_MANIFEST_URL.replace('/engine-manifest.json', '/splat-manifest.json')
 
 const store = useAppStore()
 const message = useMessage()
@@ -244,8 +243,9 @@ onBeforeUnmount(() => {
         </button>
       </n-alert>
 
-      <div class="am-section-title">一、在线下载引擎</div>
-      <div class="am-group-card am-card-pad" style="margin-bottom: 14px">
+      <template v-if="!IS_OFFLINE_BUILD">
+        <div class="am-section-title">一、在线下载引擎</div>
+        <div class="am-group-card am-card-pad" style="margin-bottom: 14px">
         <div class="am-row-desc" style="margin-bottom: 8px">
           填写清单地址（默认官方 GitHub，可改内网镜像）
         </div>
@@ -327,8 +327,9 @@ onBeforeUnmount(() => {
           />
         </div>
       </div>
+      </template>
 
-      <div class="am-section-title">二、内网离线导入 (.zip)</div>
+      <div class="am-section-title">{{ IS_OFFLINE_BUILD ? '一、' : '二、' }}内网离线导入 (.zip)</div>
       <div class="am-group-card am-card-pad" style="margin-bottom: 14px">
         <div class="am-row-desc" style="margin-bottom: 8px">
           适用于无外网环境：选择本地引擎 .zip 压缩包导入
@@ -366,7 +367,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="am-section-header">
-        <div class="am-section-title">三、已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
+        <div class="am-section-title">{{ IS_OFFLINE_BUILD ? '二、' : '三、' }}已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
         <span v-if="store.isEngineRunning" class="am-inline-hint">引擎运行中，切换需先停止引擎</span>
       </div>
       <div class="am-group-card" style="margin-bottom: 14px">
@@ -381,7 +382,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="am-divider"></div>
         <div v-if="store.engineVersions.length === 0" class="am-card-pad am-row-desc">
-          暂未发现已安装引擎，可通过上方在线下载或离线导入
+          {{ IS_OFFLINE_BUILD ? '暂未发现已安装引擎，请通过上方离线导入' : '暂未发现已安装引擎，可通过上方在线下载或离线导入' }}
         </div>
         <TransitionGroup v-else name="am-ver-list" tag="div">
           <div
@@ -443,8 +444,9 @@ onBeforeUnmount(() => {
         </TransitionGroup>
       </div>
 
-      <div class="am-section-title">四、AeroMesh 客户端版本自检</div>
-      <div class="am-group-card am-card-pad">
+      <template v-if="!IS_OFFLINE_BUILD">
+        <div class="am-section-title">四、AeroMesh 客户端版本自检</div>
+        <div class="am-group-card am-card-pad">
         <div class="am-between" style="margin-bottom: 8px">
           <span class="am-row-title">当前客户端版本：{{ store.overview?.version || '0.1.0-dev' }}</span>
           <span class="am-row-desc">离线时自动静默跳过，绝不阻塞使用</span>
@@ -554,8 +556,9 @@ onBeforeUnmount(() => {
           </template>
         </div>
       </div>
+      </template>
 
-      <div class="am-section-title" style="margin-top: 14px">五、高斯泼溅扩展包（Brush + gotiler）</div>
+      <div class="am-section-title" style="margin-top: 14px">{{ IS_OFFLINE_BUILD ? '三、' : '五、' }}高斯泼溅扩展包（Brush + gotiler）</div>
       <div class="am-group-card am-card-pad">
         <n-alert v-if="store.splatUpdaterError" type="error" :bordered="false" style="margin-bottom: 10px">
           {{ store.splatUpdaterError }}
@@ -615,55 +618,57 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="am-divider" style="margin: 10px 0"></div>
+        <template v-if="!IS_OFFLINE_BUILD">
+          <div class="am-divider" style="margin: 10px 0"></div>
 
-        <div class="am-row-desc" style="margin-bottom: 6px">在线拉取清单安装（支持断点续传）</div>
-        <div class="am-path-control">
-          <n-input v-model:value="splatManifestUrl" size="small" :placeholder="DEFAULT_SPLAT_MANIFEST_URL" />
-          <button
-            v-if="splatManifestUrl.trim() !== DEFAULT_SPLAT_MANIFEST_URL"
-            type="button"
-            class="am-pill-btn"
-            :disabled="store.splatUpdaterBusy"
-            @click="resetSplatManifestUrl"
-          >
-            默认地址
-          </button>
-          <button type="button" class="am-pill-btn" :disabled="store.splatUpdaterBusy" @click="handleCheckSplatManifest">
-            拉取清单
-          </button>
-        </div>
-
-        <div v-if="fetchedSplatManifest" style="margin-top: 8px">
-          <div class="am-between">
-            <div class="am-row-compact">
-              <span class="am-row-title">版本 {{ fetchedSplatManifest.version }}</span>
-              <span v-if="isSameSplatBuildInstalled" class="am-chip ok">当前已安装</span>
-              <span v-else-if="store.splatToolchain?.source === 'managed'" class="am-chip">远程有更新</span>
-            </div>
-            <span class="am-small am-secondary">{{ formatMB(fetchedSplatManifest.size) }}</span>
-          </div>
-          <div v-if="store.splatToolchain?.source === 'local' && !splatOnlineInProgress" class="am-row-desc" style="margin-top: 4px">
-            当前使用本机探测目录，如要统一托管可下载覆盖安装。
-          </div>
-          <div v-if="splatOnlineInProgress || !isSameSplatBuildInstalled" class="am-action-bar" style="margin-top: 8px">
-            <template v-if="splatOnlineInProgress">
-              <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
-              <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineSplatInstall">
-                暂停下载
-              </button>
-            </template>
+          <div class="am-row-desc" style="margin-bottom: 6px">在线拉取清单安装（支持断点续传）</div>
+          <div class="am-path-control">
+            <n-input v-model:value="splatManifestUrl" size="small" :placeholder="DEFAULT_SPLAT_MANIFEST_URL" />
             <button
-              v-else
+              v-if="splatManifestUrl.trim() !== DEFAULT_SPLAT_MANIFEST_URL"
               type="button"
-              class="am-pill-btn solid-accent"
+              class="am-pill-btn"
               :disabled="store.splatUpdaterBusy"
-              @click="store.startOnlineSplatInstall(splatManifestUrl.trim())"
+              @click="resetSplatManifestUrl"
             >
-              {{ store.splatToolchain?.source === 'managed' ? '更新并覆盖安装' : '下载并安装' }}
+              默认地址
+            </button>
+            <button type="button" class="am-pill-btn" :disabled="store.splatUpdaterBusy" @click="handleCheckSplatManifest">
+              拉取清单
             </button>
           </div>
-        </div>
+
+          <div v-if="fetchedSplatManifest" style="margin-top: 8px">
+            <div class="am-between">
+              <div class="am-row-compact">
+                <span class="am-row-title">版本 {{ fetchedSplatManifest.version }}</span>
+                <span v-if="isSameSplatBuildInstalled" class="am-chip ok">当前已安装</span>
+                <span v-else-if="store.splatToolchain?.source === 'managed'" class="am-chip">远程有更新</span>
+              </div>
+              <span class="am-small am-secondary">{{ formatMB(fetchedSplatManifest.size) }}</span>
+            </div>
+            <div v-if="store.splatToolchain?.source === 'local' && !splatOnlineInProgress" class="am-row-desc" style="margin-top: 4px">
+              当前使用本机探测目录，如要统一托管可下载覆盖安装。
+            </div>
+            <div v-if="splatOnlineInProgress || !isSameSplatBuildInstalled" class="am-action-bar" style="margin-top: 8px">
+              <template v-if="splatOnlineInProgress">
+                <button type="button" class="am-pill-btn solid-accent" disabled>安装中...</button>
+                <button type="button" class="am-pill-btn danger" @click="store.cancelOnlineSplatInstall">
+                  暂停下载
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="am-pill-btn solid-accent"
+                :disabled="store.splatUpdaterBusy"
+                @click="store.startOnlineSplatInstall(splatManifestUrl.trim())"
+              >
+                {{ store.splatToolchain?.source === 'managed' ? '更新并覆盖安装' : '下载并安装' }}
+              </button>
+            </div>
+          </div>
+        </template>
 
         <div v-if="store.splatUpdaterBusy && store.splatUpdaterProgress" style="margin-top: 8px">
           <div class="am-between am-small am-secondary">

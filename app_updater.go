@@ -201,13 +201,23 @@ func (a *App) DeleteEngineVersion(version string) ([]engine.InstalledVersion, er
 
 // CheckAppUpdate performs a non-blocking read-only check against app-manifest.json.
 func (a *App) CheckAppUpdate(manifestURL string) updater.AppUpdateCheck {
+	targetURL := strings.TrimSpace(manifestURL)
+	if targetURL == "" {
+		targetURL = updater.DefaultAppManifestURL
+	}
+	if targetURL == "" {
+		return updater.AppUpdateCheck{
+			CurrentVersion: AppVersion,
+			OfflineOrError: "当前为离线发行版，已禁用在线更新检查",
+		}
+	}
 	a.mu.Lock()
 	provider := a.appUpdaterProvider
 	a.mu.Unlock()
 	if provider != nil {
-		provider.SetManifestURL(manifestURL)
+		provider.SetManifestURL(targetURL)
 	}
-	return updater.FetchAppManifest(context.Background(), AppVersion, manifestURL)
+	return updater.FetchAppManifest(context.Background(), AppVersion, targetURL)
 }
 
 // StartAppSelfUpdate downloads, verifies (SHA-256), stages the update via Wails v3

@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # AeroMesh Client App Distribution Packager (Windows PowerShell)
 # 1. Optionally runs `wails3 build` (unless -SkipBuild is set).
 # 2. Copies bin\aeromesh.exe -> dist-app\aeromesh-windows-amd64-<Version>.exe.
@@ -12,6 +12,7 @@ param(
     [string]$OutDir = '',
     [string]$ReleaseTag = 'engine-3.8.7-aeromesh.5',
     [string]$BaseUrl = '',
+    [switch]$Offline,
     [switch]$SkipBuild
 )
 
@@ -40,7 +41,7 @@ if ([string]::IsNullOrWhiteSpace($ReleaseTag)) {
     $ReleaseTag = "v$Version"
 }
 
-if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+if (-not $Offline -and [string]::IsNullOrWhiteSpace($BaseUrl)) {
     $origin = (git -C $repoRoot remote get-url origin 2>$null)
     if ($origin) {
         $origin = $origin.Trim() -replace '\.git$', ''
@@ -54,14 +55,69 @@ if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
 }
 
 if (-not $SkipBuild) {
-    Write-Output "Building AeroMesh ($Version) via wails3 task build APP_VERSION=$Version ..."
+    $modeLabel = if ($Offline) { 'offline-internal' } else { 'standard' }
+    Write-Output "Building AeroMesh ($Version, $modeLabel) via wails3 task build ..."
+    $infoJsonPath = Join-Path $repoRoot 'build\windows\info.json'
+    $manifestXmlPath = Join-Path $repoRoot 'build\windows\wails.exe.manifest'
+    $origInfoBytes = $null
+    $origManifestBytes = $null
+    $prevViteOffline = $env:VITE_OFFLINE_BUILD
     Push-Location $repoRoot
     try {
-        & wails3 task build "APP_VERSION=$Version"
+        $frontendDist = Join-Path $repoRoot 'frontend\dist'
+        if (Test-Path $frontendDist) {
+            Remove-Item -Path $frontendDist -Recurse -Force
+        }
+        $buildArgs = @('task', 'build', "APP_VERSION=$Version")
+        if ($Offline) {
+            $env:VITE_OFFLINE_BUILD = 'true'
+            $buildArgs += 'EXTRA_TAGS=offline'
+            if (Test-Path $infoJsonPath) {
+                $origInfoBytes = [System.IO.File]::ReadAllBytes($infoJsonPath)
+                $neutralInfo = [ordered]@{
+                    fixed = [ordered]@{
+                        file_version    = $Version
+                        product_version = $Version
+                    }
+                    info = [ordered]@{
+                        '0409' = [ordered]@{
+                            FileVersion     = $Version
+                            ProductVersion  = $Version
+                            CompanyName     = 'AeroMesh'
+                            FileDescription = 'AeroMesh 三维重建工作台'
+                            LegalCopyright  = '© 2026 AeroMesh'
+                            ProductName     = 'AeroMesh'
+                            Comments        = 'AeroMesh'
+                        }
+                    }
+                }
+                $utf8NoBomTmp = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($infoJsonPath, ($neutralInfo | ConvertTo-Json -Depth 5), $utf8NoBomTmp)
+            }
+            if (Test-Path $manifestXmlPath) {
+                $origManifestBytes = [System.IO.File]::ReadAllBytes($manifestXmlPath)
+                $utf8NoBomTmp = New-Object System.Text.UTF8Encoding($false)
+                $manifestText = [System.Text.Encoding]::UTF8.GetString($origManifestBytes)
+                $neutralManifest = $manifestText -replace 'name="com\.xinghaodong\.aeromesh"', 'name="com.aeromesh.desktop"'
+                [System.IO.File]::WriteAllText($manifestXmlPath, $neutralManifest, $utf8NoBomTmp)
+            }
+        }
+        & wails3 @buildArgs
         if ($LASTEXITCODE -ne 0) {
             throw "wails3 task build failed with exit $LASTEXITCODE"
         }
     } finally {
+        if ($null -ne $origInfoBytes) {
+            [System.IO.File]::WriteAllBytes($infoJsonPath, $origInfoBytes)
+        }
+        if ($null -ne $origManifestBytes) {
+            [System.IO.File]::WriteAllBytes($manifestXmlPath, $origManifestBytes)
+        }
+        if ($null -eq $prevViteOffline) {
+            Remove-Item Env:VITE_OFFLINE_BUILD -ErrorAction SilentlyContinue
+        } else {
+            $env:VITE_OFFLINE_BUILD = $prevViteOffline
+        }
         Pop-Location
     }
 }
@@ -73,7 +129,7 @@ if (-not (Test-Path $srcExe)) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$exeName = "aeromesh-windows-amd64-$Version.exe"
+$exeName = if ($Offline) { "aeromesh-internal-windows-amd64-$Version.exe" } else { "aeromesh-windows-amd64-$Version.exe" }
 $dstExe = Join-Path $OutDir $exeName
 $manifestPath = Join-Path $OutDir 'app-manifest.json'
 
@@ -87,6 +143,14 @@ try {
 } finally {
     $fs.Dispose()
     $sha256.Dispose()
+}
+
+if ($Offline) {
+    Write-Output "=== Internal Offline App Ready ==="
+    Write-Output ("  Binary   : $dstExe (" + [math]::Round($exeInfo.Length / 1MB, 2) + " MB)")
+    Write-Output ("  SHA-256  : $hash")
+    Write-Output "  Note     : Offline build does NOT overwrite app-manifest.json and should NOT be uploaded to public GitHub Releases."
+    return
 }
 
 $manifest = [ordered]@{

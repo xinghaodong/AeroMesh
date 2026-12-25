@@ -22,9 +22,6 @@ import (
 	wailsupdater "github.com/wailsapp/wails/v3/pkg/updater"
 )
 
-// DefaultAppManifestURL is the default desktop release manifest URL.
-const DefaultAppManifestURL = "https://github.com/xinghaodong/AeroMesh/releases/latest/download/app-manifest.json"
-
 const (
 	metaKeyURLs             = "aeromesh.urls"
 	metaKeyMinEngineVersion = "aeromesh.minEngineVersion"

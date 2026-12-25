@@ -111,6 +111,9 @@ func (a *App) FetchSplatManifest(manifestURL string) (updater.SplatManifest, err
 	if url == "" {
 		url = updater.DefaultSplatManifestURL
 	}
+	if url == "" {
+		return updater.SplatManifest{}, errors.New("当前为离线版，未配置在线清单地址，请使用离线导入")
+	}
 	return updater.FetchSplatManifest(context.Background(), url)
 }
 
@@ -119,6 +122,9 @@ func (a *App) StartSplatPackOnlineInstall(manifestURL string) error {
 	url := strings.TrimSpace(manifestURL)
 	if url == "" {
 		url = updater.DefaultSplatManifestURL
+	}
+	if url == "" {
+		return errors.New("当前为离线版，未配置在线清单地址，请使用离线导入")
 	}
 	a.mu.Lock()
 	if a.splatInstallCancel != nil {

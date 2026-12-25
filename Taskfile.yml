@@ -32,6 +32,11 @@ tasks:
     cmds:
       - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_app.ps1 -Version "{{.VERSION | default .APP_VERSION}}" -ReleaseTag "{{.RELEASE_TAG | default "engine-3.8.7-aeromesh.5"}}"{{if .NOTES}} -Notes "{{.NOTES}}"{{end}}
 
+  release:offline:
+    summary: Builds internal offline exe without personal GitHub URLs or online update UI
+    cmds:
+      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_app.ps1 -Offline -Version "{{.VERSION | default .APP_VERSION}}"
+
   run:
     summary: Runs the application
     cmds:

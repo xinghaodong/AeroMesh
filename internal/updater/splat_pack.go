@@ -17,9 +17,6 @@ import (
 	"time"
 )
 
-// DefaultSplatManifestURL 是官方 GitHub Latest Release 中高斯扩展包清单的默认地址。
-const DefaultSplatManifestURL = "https://github.com/xinghaodong/AeroMesh/releases/latest/download/splat-manifest.json"
-
 // SplatManifest 描述独立高斯泼溅扩展包（Brush + gotiler + share/）。
 type SplatManifest struct {
 	SchemaVersion int      `json:"schemaVersion"`

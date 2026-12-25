@@ -108,17 +108,18 @@ func main() {
 	})
 	tray.SetMenu(trayMenu)
 
-	manifestProvider := updater.NewManifestProvider(updater.DefaultAppManifestURL)
-	if err := wailsApp.Updater.Init(wailsupdater.Config{
-		CurrentVersion: AppVersion,
-		Providers:      []wailsupdater.Provider{manifestProvider},
-		Window:         wailsupdater.WindowNone,
-	}); err != nil {
-		log.Printf("warn: updater init failed: %v", err)
-	}
-
 	appService.attachRuntime(wailsApp, mainWindow, notifier)
-	appService.attachAppUpdater(manifestProvider)
+	if !updater.OfflineBuild {
+		manifestProvider := updater.NewManifestProvider(updater.DefaultAppManifestURL)
+		if err := wailsApp.Updater.Init(wailsupdater.Config{
+			CurrentVersion: AppVersion,
+			Providers:      []wailsupdater.Provider{manifestProvider},
+			Window:         wailsupdater.WindowNone,
+		}); err != nil {
+			log.Printf("warn: updater init failed: %v", err)
+		}
+		appService.attachAppUpdater(manifestProvider)
+	}
 
 	if err := wailsApp.Run(); err != nil {
 		log.Fatal(err)
