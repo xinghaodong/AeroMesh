@@ -42,10 +42,12 @@ def main() -> int:
     for args_tuple, kw in captured:
         if not args_tuple:
             continue
-        flag = args_tuple[-1]
-        if flag in skip or not str(flag).startswith("--"):
+        # Handle both ('--end-with', '-e') and ('-e', '--end-with') flag orders.
+        long_flags = [str(a) for a in args_tuple if str(a).startswith("--") and str(a) not in skip]
+        if not long_flags:
             continue
-        name = str(flag).lstrip("-")
+        flag = long_flags[0]
+        name = flag.lstrip("-")
         action = kw.get("action")
         action_name = getattr(action, "__name__", "") if action is not None else ""
         opt_type = kw.get("type")

@@ -150,6 +150,12 @@ func (m *Manager) Reload(workDir string) error {
 					rec.FinishedAt = time.Now().UnixMilli()
 				}
 				rec.TerrainSlicing = false
+				if rec.SplatRunning {
+					rec.SplatRunning = false
+					if rec.SplatError == "" {
+						rec.SplatError = "应用重启导致高斯泼溅任务中断"
+					}
+				}
 				m.refreshArtifactsLocked(&rec)
 				copyRec := rec
 				m.tasks[rec.ID] = &copyRec

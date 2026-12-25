@@ -22,7 +22,7 @@ const sseOptions = [
 const sseIndex = ref(1)
 
 const containerRef = ref(null)
-const orbitMode = ref(true)
+const orbitMode = ref(false)
 let viewer = null
 let meshTileset = null
 let pcTileset = null
@@ -86,7 +86,15 @@ function setOrbitMode(enabled) {
   ctrl.enableTilt = !enabled
   ctrl.enableLook = !enabled
   if (enabled) {
-    if (!orbitTarget && viewer.camera.position) {
+    const activeTs = (meshTileset && showMesh.value) ? meshTileset
+      : (splatTileset && showSplat.value) ? splatTileset
+      : (pcTileset && showPointCloud.value) ? pcTileset
+      : null
+    if (activeTs?.boundingSphere?.center) {
+      orbitTarget = activeTs.boundingSphere.center.clone()
+      orbitRange = Math.max(1.0, (activeTs.boundingSphere.radius || 80) * 1.8)
+      orbitPitch = window.Cesium.Math.toRadians(-35)
+    } else if (!orbitTarget && viewer.camera.position) {
       orbitTarget = viewer.camera.position.clone()
     }
     applyOrbitCamera()
@@ -382,7 +390,7 @@ onMounted(async () => {
       intensity: 1.6
     })
     bindOrbitEvents(viewer.canvas)
-    setOrbitMode(true)
+    setOrbitMode(false)
 
     if (meta.value.hasModel) {
       statusText.value = '加载倾斜模型...'
@@ -427,7 +435,13 @@ onMounted(async () => {
         cacheBytes: 1024 * 1024 * 1024,
         maximumCacheOverflowBytes: 512 * 1024 * 1024,
         maximumScreenSpaceError: sseOptions[sseIndex.value].value,
-        cullWithChildrenBounds: false
+        skipLevelOfDetail: true,
+        baseScreenSpaceError: 1024,
+        skipScreenSpaceErrorFactor: 16,
+        skipLevels: 1,
+        cullWithChildrenBounds: false,
+        cullRequestsWhileMoving: true,
+        cullRequestsWhileMovingMultiplier: 60.0
       })
       showSplat.value = !meta.value.hasModel
       splatTileset.show = showSplat.value

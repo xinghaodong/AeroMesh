@@ -158,3 +158,36 @@ func TestManagerRemoveOptionalDiskDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerReloadResetsStaleTransientFlags(t *testing.T) {
+	workDir := t.TempDir()
+	seed := []TaskRecord{
+		{
+			ID:             "job-splat-stale",
+			NodeUUID:       "uuid-splat-stale",
+			Name:           "高斯重启中断",
+			Status:         StateCompleted,
+			TerrainSlicing: true,
+			SplatRunning:   true,
+		},
+	}
+	raw, _ := json.Marshal(seed)
+	if err := os.WriteFile(filepath.Join(workDir, "tasks.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(workDir, &spySink{})
+	rec, ok := mgr.Get("job-splat-stale")
+	if !ok {
+		t.Fatal("expected seeded task to load")
+	}
+	if rec.TerrainSlicing {
+		t.Fatalf("expected TerrainSlicing reset on Reload, got %+v", rec)
+	}
+	if rec.SplatRunning {
+		t.Fatalf("expected SplatRunning reset on Reload, got %+v", rec)
+	}
+	if rec.SplatError == "" {
+		t.Fatalf("expected SplatError to describe restart interruption, got %+v", rec)
+	}
+}
