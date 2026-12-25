@@ -25,7 +25,8 @@ type BrushOptions struct {
 	DatasetDir    string
 	ExportDir     string
 	WorkDir       string // 必填或自动回退到 ExportDir；防止 target/autotune 污染程序目录
-	TotalSteps    int
+	TotalSteps    int // 映射到 Brush 1.0+ 的 --total-train-iters
+	MaxSplats     int // 可选：高斯数量上限（--max-splats），0 表示使用 Brush 默认值
 	ExportEvery   int
 	MaxResolution int
 	SHDegree      int
@@ -54,7 +55,10 @@ func BuildBrushCommand(ctx context.Context, opts BrushOptions) (*exec.Cmd, error
 		args = append(args, "--with-viewer")
 	}
 	if opts.TotalSteps > 0 {
-		args = append(args, "--total-steps", strconv.Itoa(opts.TotalSteps))
+		args = append(args, "--total-train-iters", strconv.Itoa(opts.TotalSteps))
+	}
+	if opts.MaxSplats > 0 {
+		args = append(args, "--max-splats", strconv.Itoa(opts.MaxSplats))
 	}
 	if opts.ExportEvery > 0 {
 		args = append(args, "--export-every", strconv.Itoa(opts.ExportEvery))

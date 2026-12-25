@@ -150,11 +150,12 @@ func TestBuildBrushCommandIsolatesWorkDirAndRustLog(t *testing.T) {
 	workDir := filepath.Join(tmp, "work")
 	exportDir := filepath.Join(tmp, "out")
 	cmd, err := BuildBrushCommand(context.Background(), BrushOptions{
-		BrushExe:      "brush_app.exe",
+		BrushExe:      "brush.exe",
 		DatasetDir:    filepath.Join(tmp, "data"),
 		ExportDir:     exportDir,
 		WorkDir:       workDir,
 		TotalSteps:    1000,
+		MaxSplats:     500000,
 		ExportEvery:   500,
 		MaxResolution: 1024,
 	})
@@ -163,6 +164,10 @@ func TestBuildBrushCommandIsolatesWorkDirAndRustLog(t *testing.T) {
 	}
 	if cmd.Dir != filepath.Clean(workDir) {
 		t.Fatalf("cmd.Dir 未隔离到工作目录: got=%s want=%s", cmd.Dir, workDir)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	if !strings.Contains(joined, "--total-train-iters 1000") || !strings.Contains(joined, "--max-splats 500000") {
+		t.Fatalf("Brush 1.0 参数不符合预期: %s", joined)
 	}
 	var foundRustLog bool
 	for _, kv := range cmd.Env {
