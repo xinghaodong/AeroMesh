@@ -207,6 +207,12 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Allow silent browser favicon requests without polluting DevTools with 403 errors.
+	if r.URL.Path == "/favicon.ico" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	// Token resides in the first path segment so relative child URLs (./assets/*, LOD-0/*.glb) stay authorized.
 	trimmed := strings.TrimPrefix(r.URL.Path, "/")
 	parts := strings.SplitN(trimmed, "/", 2)
@@ -297,8 +303,10 @@ func (s *Server) serveTaskMeta(w http.ResponseWriter, r *http.Request, token, da
 		"cesiumBaseUrl":       fmt.Sprintf("/%s/cesium/", token),
 		"modelUrl":            fmt.Sprintf("/%s/tasks/%s/3d_tiles/model/tileset.json", token, escUUID),
 		"pointCloudUrl":       fmt.Sprintf("/%s/tasks/%s/3d_tiles/pointcloud/tileset.json", token, escUUID),
+		"splatUrl":            fmt.Sprintf("/%s/tasks/%s/splat_tiles/tileset.json", token, escUUID),
 		"hasModel":            fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "model", "tileset.json")),
 		"hasPointCloud":       fileExists(filepath.Join(dataDir, uuid, "3d_tiles", "pointcloud", "tileset.json")),
+		"hasSplat":            fileExists(filepath.Join(dataDir, uuid, "splat_tiles", "tileset.json")),
 		"terrainDtmUrl":       fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dtm/", token, escUUID),
 		"terrainDsmUrl":       fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dsm/", token, escUUID),
 		"terrainDtmExtentUrl": fmt.Sprintf("/%s/tasks/%s/terrain_tiles/dtm/extent.json", token, escUUID),

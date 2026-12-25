@@ -98,7 +98,7 @@ func TestReadPLYBoundsAndPatchTileset(t *testing.T) {
 	}
 
 	tilesetPath := filepath.Join(dir, "tileset.json")
-	if err := os.WriteFile(tilesetPath, []byte(`{"asset":{"version":"1.1"},"root":{"geometricError":0,"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}}`), 0o644); err != nil {
+	if err := os.WriteFile(tilesetPath, []byte(`{"asset":{"version":"1.1"},"geometricError":0,"root":{"boundingVolume":{"box":[0,0,10,10,0,0,0,20,0,0,0,10]},"geometricError":0,"content":{"uri":"data/tile_0.glb"},"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tr := ENUToECEFTransform(ReferenceLLA{Latitude: 37.1992, Longitude: 112.1457, Altitude: 0}, bbox.BottomCenter())
@@ -110,12 +110,17 @@ func TestReadPLYBoundsAndPatchTileset(t *testing.T) {
 		t.Fatal(err)
 	}
 	var doc struct {
-		Root struct {
-			Transform [16]float64 `json:"transform"`
+		GeometricError float64 `json:"geometricError"`
+		Root           struct {
+			GeometricError float64     `json:"geometricError"`
+			Transform      [16]float64 `json:"transform"`
 		} `json:"root"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
+	}
+	if doc.GeometricError < 500 || doc.Root.GeometricError < 500 {
+		t.Fatalf("geometricError 未抬升至安全下限: top=%v root=%v", doc.GeometricError, doc.Root.GeometricError)
 	}
 	for i := 0; i < 16; i++ {
 		if math.Abs(doc.Root.Transform[i]-tr[i]) > 1e-9 {

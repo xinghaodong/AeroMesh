@@ -23,6 +23,13 @@ func TestViewerTokenAndTraversalProtection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(taskDir, "tileset.json"), []byte(`{"asset":{"version":"1.1"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	splatDir := filepath.Join(tmp, "task-1", "splat_tiles")
+	if err := os.MkdirAll(splatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splatDir, "tileset.json"), []byte(`{"asset":{"version":"1.1"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	outside := filepath.Join(filepath.Dir(tmp), "outside-secret.txt")
 	_ = os.WriteFile(outside, []byte("secret"), 0o644)
@@ -76,8 +83,20 @@ func TestViewerTokenAndTraversalProtection(t *testing.T) {
 	var meta map[string]any
 	_ = json.NewDecoder(respMeta.Body).Decode(&meta)
 	_ = respMeta.Body.Close()
-	if respMeta.StatusCode != http.StatusOK || meta["hasModel"] != true || meta["cesiumReady"] != true {
+	if respMeta.StatusCode != http.StatusOK || meta["hasModel"] != true || meta["hasSplat"] != true || meta["cesiumReady"] != true {
 		t.Fatalf("unexpected meta response: status=%d meta=%+v", respMeta.StatusCode, meta)
+	}
+	splatURL, _ := meta["splatUrl"].(string)
+	if !strings.HasSuffix(splatURL, "/tasks/task-1/splat_tiles/tileset.json") {
+		t.Fatalf("unexpected splatUrl: %q", splatURL)
+	}
+	respSplat, err := http.Get(srv.addr + splatURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respSplat.Body.Close()
+	if respSplat.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for splat tileset, got %d", respSplat.StatusCode)
 	}
 
 	// 3. Embedded Cesium wasm served with application/wasm MIME

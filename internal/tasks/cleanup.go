@@ -18,6 +18,7 @@ import (
 var taskArtifactWhitelist = map[string]struct{}{
 	// 交付成果目录
 	"3d_tiles":           {},
+	"splat_tiles":        {},
 	"odm_orthophoto":     {},
 	"orthophoto_tiles":   {},
 	"odm_dem":            {},

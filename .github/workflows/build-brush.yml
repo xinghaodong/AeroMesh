@@ -1,0 +1,105 @@
+name: Build Brush (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      brush_ref:
+        description: "ArthurBrussee/brush branch, tag, or commit SHA (main supports FULL_OPENCV distortion)"
+        required: false
+        default: "main"
+      package_label:
+        description: "Optional version label used in artifact filename"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout ArthurBrussee/brush
+        uses: actions/checkout@v4
+        with:
+          repository: ArthurBrussee/brush
+          ref: ${{ inputs.brush_ref || 'main' }}
+          path: brush-src
+
+      - name: Resolve build metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $sha = (git -C brush-src rev-parse --short=7 HEAD).Trim()
+          $date = (git -C brush-src show -s --format=%cs HEAD).Trim()
+          $label = "${{ inputs.package_label }}".Trim()
+          if (-not $label) {
+            $label = "main-$date-$sha"
+          }
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building brush $label (commit $sha, $date)"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: brush-src
+
+      - name: Build brush_app release binary
+        working-directory: brush-src
+        shell: pwsh
+        run: |
+          cargo build --release --bin brush_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package zip and SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $label = "${{ steps.meta.outputs.label }}"
+          $sha = "${{ steps.meta.outputs.sha }}"
+          $date = "${{ steps.meta.outputs.date }}"
+          $outDir = "dist-brush"
+          $pkgDir = Join-Path $outDir "package"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          $exe = "brush-src\target\release\brush_app.exe"
+          if (-not (Test-Path $exe)) {
+            throw "brush_app.exe not found at $exe"
+          }
+          Copy-Item $exe $pkgDir -Force
+          foreach ($f in @("LICENSE", "README.md", "CHANGELOG.md")) {
+            $p = Join-Path "brush-src" $f
+            if (Test-Path $p) { Copy-Item $p $pkgDir -Force }
+          }
+
+          @(
+            "repo=https://github.com/ArthurBrussee/brush"
+            "ref=${{ inputs.brush_ref || 'main' }}"
+            "commit=$sha"
+            "commit_date=$date"
+            "target=x86_64-pc-windows-msvc"
+          ) | Set-Content -Path (Join-Path $pkgDir "BUILD_INFO.txt") -Encoding UTF8
+
+          $zipName = "aeromesh-brush-windows-amd64-$label.zip"
+          $zipPath = Join-Path $outDir $zipName
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -Path "$zipPath.sha256" -Encoding ASCII
+          Write-Host "Packaged $zipName (SHA256: $hash)"
+
+      - name: Upload Brush artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aeromesh-brush-windows-amd64-${{ steps.meta.outputs.label }}
+          path: |
+            dist-brush/*.zip
+            dist-brush/*.sha256
+          retention-days: 30

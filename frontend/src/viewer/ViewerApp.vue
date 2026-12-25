@@ -11,6 +11,7 @@ const meta = ref(null)
 
 const showMesh = ref(true)
 const showPointCloud = ref(false)
+const showSplat = ref(false)
 const showOrtho = ref(false)
 const terrainMode = ref('none')
 const sseOptions = [
@@ -21,11 +22,22 @@ const sseOptions = [
 const sseIndex = ref(1)
 
 const containerRef = ref(null)
+const orbitMode = ref(true)
 let viewer = null
 let meshTileset = null
 let pcTileset = null
+let splatTileset = null
 let orthoLayer = null
 let terrainBounds = null
+
+// 轨道相机状态：无论 globe 是否隐藏，都围绕目标中心丝滑旋转/缩放/平移
+let orbitTarget = null
+let orbitHeading = 0.0
+let orbitPitch = -0.35
+let orbitRange = 80.0
+let activeDrag = null
+let lastPointer = { x: 0, y: 0 }
+let boundCanvas = null
 
 const themeOverrides = computed(() => ({
   common: {
@@ -56,11 +68,119 @@ function loadScript(src) {
   })
 }
 
-function focusTarget(ts) {
+function applyOrbitCamera() {
+  if (!viewer || !window.Cesium || !orbitTarget) return
+  const Cesium = window.Cesium
+  const offset = new Cesium.HeadingPitchRange(orbitHeading, orbitPitch, orbitRange)
+  viewer.camera.lookAt(orbitTarget, offset)
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
+}
+
+function setOrbitMode(enabled) {
+  orbitMode.value = enabled
+  if (!viewer) return
+  const ctrl = viewer.scene.screenSpaceCameraController
+  ctrl.enableRotate = !enabled
+  ctrl.enableTranslate = !enabled
+  ctrl.enableZoom = !enabled
+  ctrl.enableTilt = !enabled
+  ctrl.enableLook = !enabled
+  if (enabled) {
+    if (!orbitTarget && viewer.camera.position) {
+      orbitTarget = viewer.camera.position.clone()
+    }
+    applyOrbitCamera()
+  }
+}
+
+function onPointerDown(e) {
+  if (!orbitMode.value || !orbitTarget || !boundCanvas) return
+  if (e.button === 0 && !e.shiftKey) {
+    activeDrag = 'orbit'
+  } else if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
+    activeDrag = 'pan'
+  } else {
+    return
+  }
+  lastPointer = { x: e.clientX, y: e.clientY }
+  boundCanvas.setPointerCapture?.(e.pointerId)
+}
+
+function onPointerMove(e) {
+  if (!orbitMode.value || !activeDrag || !orbitTarget || !viewer || !window.Cesium) return
+  const Cesium = window.Cesium
+  const dx = e.clientX - lastPointer.x
+  const dy = e.clientY - lastPointer.y
+  lastPointer = { x: e.clientX, y: e.clientY }
+
+  if (activeDrag === 'orbit') {
+    orbitHeading -= dx * 0.0065
+    orbitPitch = Math.max(-Math.PI / 2 + 0.03, Math.min(Math.PI / 2 - 0.03, orbitPitch + dy * 0.0065))
+    applyOrbitCamera()
+  } else if (activeDrag === 'pan') {
+    const panScale = Math.max(orbitRange * 0.0014, 0.02)
+    const rightMove = Cesium.Cartesian3.multiplyByScalar(viewer.camera.rightWC, -dx * panScale, new Cesium.Cartesian3())
+    const upMove = Cesium.Cartesian3.multiplyByScalar(viewer.camera.upWC, dy * panScale, new Cesium.Cartesian3())
+    Cesium.Cartesian3.add(orbitTarget, rightMove, orbitTarget)
+    Cesium.Cartesian3.add(orbitTarget, upMove, orbitTarget)
+    applyOrbitCamera()
+  }
+}
+
+function onPointerUp(e) {
+  if (activeDrag && boundCanvas) {
+    try { boundCanvas.releasePointerCapture?.(e.pointerId) } catch {}
+  }
+  activeDrag = null
+}
+
+function onWheel(e) {
+  if (!orbitMode.value || !orbitTarget) return
+  e.preventDefault()
+  const factor = e.deltaY > 0 ? 1.15 : 1 / 1.15
+  orbitRange = Math.max(0.5, Math.min(orbitRange * factor, 500000))
+  applyOrbitCamera()
+}
+
+function onContextMenu(e) {
+  if (orbitMode.value) e.preventDefault()
+}
+
+function bindOrbitEvents(canvas) {
+  boundCanvas = canvas
+  canvas.addEventListener('pointerdown', onPointerDown)
+  canvas.addEventListener('pointermove', onPointerMove)
+  canvas.addEventListener('pointerup', onPointerUp)
+  canvas.addEventListener('pointercancel', onPointerUp)
+  canvas.addEventListener('wheel', onWheel, { passive: false })
+  canvas.addEventListener('contextmenu', onContextMenu)
+}
+
+function unbindOrbitEvents() {
+  if (!boundCanvas) return
+  boundCanvas.removeEventListener('pointerdown', onPointerDown)
+  boundCanvas.removeEventListener('pointermove', onPointerMove)
+  boundCanvas.removeEventListener('pointerup', onPointerUp)
+  boundCanvas.removeEventListener('pointercancel', onPointerUp)
+  boundCanvas.removeEventListener('wheel', onWheel)
+  boundCanvas.removeEventListener('contextmenu', onContextMenu)
+  boundCanvas = null
+}
+
+function focusTarget(ts, rangeMultiplier = 2.0) {
   if (!viewer || !ts || !window.Cesium) return
   const Cesium = window.Cesium
-  const radius = ts.boundingSphere && ts.boundingSphere.radius > 0 ? ts.boundingSphere.radius : 120
-  viewer.zoomTo(ts, new Cesium.HeadingPitchRange(0.0, Cesium.Math.toRadians(-42), radius * 2.2))
+  const sphere = ts.boundingSphere
+  const radius = sphere && sphere.radius > 0 ? sphere.radius : 120
+  if (orbitMode.value && sphere && sphere.center) {
+    orbitTarget = Cesium.Cartesian3.clone(sphere.center)
+    orbitHeading = 0.0
+    orbitPitch = Cesium.Math.toRadians(-30)
+    orbitRange = Math.max(1.0, radius * rangeMultiplier)
+    applyOrbitCamera()
+    return
+  }
+  viewer.zoomTo(ts, new Cesium.HeadingPitchRange(0.0, Cesium.Math.toRadians(-35), radius * rangeMultiplier))
 }
 
 function syncDepthTest() {
@@ -80,6 +200,15 @@ function togglePointCloud() {
   if (!pcTileset) return
   showPointCloud.value = !showPointCloud.value
   pcTileset.show = showPointCloud.value
+}
+
+function toggleSplat() {
+  if (!splatTileset) return
+  showSplat.value = !showSplat.value
+  splatTileset.show = showSplat.value
+  if (showSplat.value && !showMesh.value && !showPointCloud.value) {
+    focusTarget(splatTileset, 1.1)
+  }
 }
 
 async function fetchExtentBounds(extentUrl) {
@@ -138,6 +267,7 @@ function toggleOrtho() {
 
 function focusActive() {
   if (meshTileset && showMesh.value) focusTarget(meshTileset)
+  else if (splatTileset && showSplat.value) focusTarget(splatTileset, 1.1)
   else if (pcTileset && showPointCloud.value) focusTarget(pcTileset)
   else if (terrainBounds && window.Cesium) {
     const Cesium = window.Cesium
@@ -152,6 +282,9 @@ function cycleSse() {
   sseIndex.value = (sseIndex.value + 1) % sseOptions.length
   if (meshTileset) {
     meshTileset.maximumScreenSpaceError = sseOptions[sseIndex.value].value
+  }
+  if (splatTileset) {
+    splatTileset.maximumScreenSpaceError = sseOptions[sseIndex.value].value
   }
 }
 
@@ -212,8 +345,8 @@ onMounted(async () => {
     if (!meta.value.cesiumReady) {
       throw new Error('未检测到离线 CesiumJS 资源，请先执行 frontend 构建')
     }
-    if (!meta.value.hasModel && !meta.value.hasPointCloud) {
-      throw new Error('该任务尚未生成 3D Tiles 产物')
+    if (!meta.value.hasModel && !meta.value.hasPointCloud && !meta.value.hasSplat) {
+      throw new Error('该任务尚未生成 3D Tiles 或高斯泼溅产物')
     }
 
     window.CESIUM_BASE_URL = meta.value.cesiumBaseUrl
@@ -248,6 +381,8 @@ onMounted(async () => {
       direction: new Cesium.Cartesian3(0.35, 0.35, -0.87),
       intensity: 1.6
     })
+    bindOrbitEvents(viewer.canvas)
+    setOrbitMode(true)
 
     if (meta.value.hasModel) {
       statusText.value = '加载倾斜模型...'
@@ -280,13 +415,31 @@ onMounted(async () => {
         attenuation: true,
         geometricErrorScale: 1.0
       })
-      showPointCloud.value = !meta.value.hasModel
+      showPointCloud.value = !meta.value.hasModel && !meta.value.hasSplat
       pcTileset.show = showPointCloud.value
       viewer.scene.primitives.add(pcTileset)
-      if (!meta.value.hasModel) focusTarget(pcTileset)
+      if (!meta.value.hasModel && !meta.value.hasSplat) focusTarget(pcTileset)
     }
 
-    statusText.value = '已就绪 (KTX2 离线渲染)'
+    if (meta.value.hasSplat) {
+      statusText.value = meta.value.hasModel ? '加载高斯泼溅图层...' : '加载高斯泼溅...'
+      splatTileset = await Cesium.Cesium3DTileset.fromUrl(meta.value.splatUrl, {
+        cacheBytes: 1024 * 1024 * 1024,
+        maximumCacheOverflowBytes: 512 * 1024 * 1024,
+        maximumScreenSpaceError: sseOptions[sseIndex.value].value,
+        cullWithChildrenBounds: false
+      })
+      showSplat.value = !meta.value.hasModel
+      splatTileset.show = showSplat.value
+      viewer.scene.primitives.add(splatTileset)
+      if (!meta.value.hasModel) {
+        focusTarget(splatTileset, 1.1)
+      }
+    }
+
+    statusText.value = meta.value.hasSplat && !meta.value.hasModel
+      ? '已就绪 (SPZ 高斯离线渲染)'
+      : '已就绪 (KTX2 离线渲染)'
   } catch (err) {
     statusError.value = true
     statusText.value = err?.message || String(err)
@@ -296,6 +449,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unbindOrbitEvents()
   if (viewer && !viewer.isDestroyed()) {
     viewer.destroy()
   }
@@ -320,6 +474,15 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" class="hud-btn" :class="{ active: showPointCloud }" :disabled="!meta?.hasPointCloud" @click="togglePointCloud">
             点云
+          </button>
+          <button
+            v-if="meta?.hasSplat"
+            type="button"
+            class="hud-btn"
+            :class="{ active: showSplat }"
+            @click="toggleSplat"
+          >
+            高斯泼溅
           </button>
           <button
             v-if="meta?.hasOrthoTiles"
@@ -348,19 +511,33 @@ onBeforeUnmount(() => {
           >
             地形 DSM
           </button>
-          <button type="button" class="hud-btn" :disabled="!meta?.hasModel && !meta?.hasPointCloud" @click="focusActive">
+          <button type="button" class="hud-btn" :disabled="!meta?.hasModel && !meta?.hasPointCloud && !meta?.hasSplat" @click="focusActive">
             <n-icon size="13"><LocateOutline /></n-icon>
             <span>聚焦</span>
           </button>
-          <button type="button" class="hud-btn" :disabled="!meta?.hasModel" @click="cycleSse">
+          <button type="button" class="hud-btn" :disabled="!meta?.hasModel && !meta?.hasSplat" @click="cycleSse">
             精度: {{ sseOptions[sseIndex].label }}
+          </button>
+          <button
+            type="button"
+            class="hud-btn"
+            :class="{ active: orbitMode }"
+            @click="setOrbitMode(!orbitMode)"
+          >
+            {{ orbitMode ? '轨道旋转' : '地图漫游' }}
           </button>
         </div>
 
         <span class="hud-status" :class="{ err: statusError }">{{ statusText }}</span>
       </div>
 
-      <div class="viewer-hint">左键旋转 · 右键缩放 · 中键 / Shift+左键平移（127.0.0.1 本地回环离线渲染）</div>
+      <div v-if="showSplat" class="splat-disclaimer">
+        高斯泼溅仅供可视化展示 · 不可量测、非测绘成果
+      </div>
+
+      <div class="viewer-hint">
+        {{ orbitMode ? '左键围绕旋转 · 滚轮缩放 · 右键 / Shift+左键平移' : '地图漫游：左键拖动 · 滚轮缩放 · 中键 / Ctrl+左键旋转' }}（127.0.0.1 本地回环离线渲染）
+      </div>
     </div>
   </n-config-provider>
 </template>
@@ -470,5 +647,20 @@ onBeforeUnmount(() => {
   background: rgba(28, 28, 30, 0.72);
   color: #98989d;
   border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.splat-disclaimer {
+  position: fixed;
+  bottom: 12px;
+  right: 14px;
+  z-index: 20;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(255, 159, 10, 0.16);
+  color: #ffd60a;
+  border: 1px solid rgba(255, 214, 10, 0.35);
+  backdrop-filter: blur(8px);
 }
 </style>

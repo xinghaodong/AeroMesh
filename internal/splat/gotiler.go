@@ -258,8 +258,18 @@ func ENUToECEFTransform(lla ReferenceLLA, enuOffset [3]float64) [16]float64 {
 	}
 }
 
-// PatchTilesetTransform 将 tileset.json 根节点的 transform 覆写为指定 4×4 列主序矩阵。
+// PatchTilesetTransform 将 tileset.json 根节点的 transform 覆写为指定 4×4 列主序矩阵，
+// 并在单瓦片场景下兜底修复 gotiler v3.2.0 写入 geometricError=0 导致 Cesium 跳过加载内容的问题。
 func PatchTilesetTransform(tilesetPath string, transform [16]float64) error {
+	return normalizeTilesetJSON(tilesetPath, &transform)
+}
+
+// EnsureTilesetGeometricErrorFloor 确保含 root.content 的 tileset.json 具备正值 geometricError。
+func EnsureTilesetGeometricErrorFloor(tilesetPath string) error {
+	return normalizeTilesetJSON(tilesetPath, nil)
+}
+
+func normalizeTilesetJSON(tilesetPath string, transform *[16]float64) error {
 	raw, err := os.ReadFile(tilesetPath)
 	if err != nil {
 		return err
@@ -272,15 +282,65 @@ func PatchTilesetTransform(tilesetPath string, transform [16]float64) error {
 	if !ok {
 		return errors.New("tileset.json 缺少 root 对象")
 	}
-	mat := make([]float64, 16)
-	copy(mat, transform[:])
-	rootObj["transform"] = mat
+	if transform != nil {
+		mat := make([]float64, 16)
+		copy(mat, transform[:])
+		rootObj["transform"] = mat
+	}
+
+	// gotiler v3.2.0 在仅生成 1 个叶子瓦片时会将 top-level 与 root geometricError 均写为 0，
+	// 实测 Cesium 1.148.1 在此情况下不会请求 root.content (data/tile_0.glb) 导致画布纯黑。
+	if _, hasContent := rootObj["content"]; hasContent {
+		floor := computeGeometricErrorFloor(rootObj)
+		if asFloat(rootObj["geometricError"]) <= 0 {
+			rootObj["geometricError"] = floor
+		}
+		if asFloat(doc["geometricError"]) <= 0 {
+			doc["geometricError"] = asFloat(rootObj["geometricError"])
+		}
+	}
 
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(tilesetPath, out, 0o644)
+}
+
+func computeGeometricErrorFloor(rootObj map[string]any) float64 {
+	const defaultFloor = 500.0
+	bv, ok := rootObj["boundingVolume"].(map[string]any)
+	if !ok {
+		return defaultFloor
+	}
+	rawBox, ok := bv["box"].([]any)
+	if !ok || len(rawBox) != 12 {
+		return defaultFloor
+	}
+	var maxHalf float64
+	for i := 3; i < 12; i++ {
+		if v := math.Abs(asFloat(rawBox[i])); v > maxHalf {
+			maxHalf = v
+		}
+	}
+	if maxHalf <= 0 {
+		return defaultFloor
+	}
+	return math.Max(defaultFloor, math.Ceil(maxHalf*8))
+}
+
+func asFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	default:
+		return 0
+	}
 }
 
 // GoTilerOptions 描述调用 gotiler splats 的常用参数。
@@ -358,12 +418,14 @@ func TileSplats(ctx context.Context, opts GoTilerOptions) (BBox3D, error) {
 		return bbox, fmt.Errorf("gotiler splats 执行失败: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
 
+	tilesetPath := filepath.Join(opts.OutputDir, "tileset.json")
 	if opts.ReferenceLLA != nil {
-		tilesetPath := filepath.Join(opts.OutputDir, "tileset.json")
 		tr := ENUToECEFTransform(*opts.ReferenceLLA, bbox.BottomCenter())
 		if perr := PatchTilesetTransform(tilesetPath, tr); perr != nil {
 			return bbox, fmt.Errorf("回写 tileset.json ENU transform 失败: %w", perr)
 		}
+	} else if perr := EnsureTilesetGeometricErrorFloor(tilesetPath); perr != nil {
+		return bbox, fmt.Errorf("修正 tileset.json geometricError 失败: %w", perr)
 	}
 	return bbox, nil
 }
