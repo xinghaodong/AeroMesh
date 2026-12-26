@@ -84,3 +84,35 @@ func TestFilterPLYOutliersRemovesFloatersAndOversized(t *testing.T) {
 		t.Fatalf("unexpected kept bounds: %+v", bounds)
 	}
 }
+
+func TestComputeReconstructionBoundsIgnoresExtremeOutliers(t *testing.T) {
+	pts := make(map[string]Point, 202)
+	for i := 0; i < 200; i++ {
+		f := float64(i) / 199.0
+		pts[fmt.Sprintf("p%d", i)] = Point{
+			Coordinates: [3]float64{-25.0 + 50.0*f, -30.0 + 60.0*f, 270.0 + 15.0*f},
+		}
+	}
+	// 注入两个极端飞点（共 2/202 ≈ 0.99%，位于 p01/p99 之外）
+	pts["outlier_low"] = Point{Coordinates: [3]float64{-500, -900, -992}}
+	pts["outlier_high"] = Point{Coordinates: [3]float64{700, 690, 530}}
+
+	scene, ok := ComputeReconstructionBounds(Reconstruction{Points: pts})
+	if !ok {
+		t.Fatal("expected valid robust bounds")
+	}
+	if scene.Count != 202 {
+		t.Fatalf("expected Count=202, got %d", scene.Count)
+	}
+	if scene.Min[0] < -30 || scene.Max[0] > 30 || scene.Min[1] < -35 || scene.Max[1] > 35 || scene.Min[2] < 268 || scene.Max[2] > 287 {
+		t.Fatalf("robust bounds polluted by outliers: %+v", scene)
+	}
+
+	opts := BuildSplatClipOptions(scene)
+	if opts.MaxScale > 4.0 {
+		t.Fatalf("expected tight MaxScale for ~60m scene, got %.2f", opts.MaxScale)
+	}
+	if opts.ClipBox.Min[2] < 250 || opts.ClipBox.Max[2] > 310 {
+		t.Fatalf("expected tight Z clip box, got [%.1f, %.1f]", opts.ClipBox.Min[2], opts.ClipBox.Max[2])
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -39,42 +40,66 @@ type PLYFilterStats struct {
 	KeptBounds     BBox3D
 }
 
-// ComputeReconstructionBounds 计算 OpenSfM 重建稀疏点云包围盒。
+// ComputeReconstructionBounds 计算 OpenSfM 重建稀疏点云的稳健包围盒（按轴取 p01..p99 分位边界）。
+// 使用分位数而非裸 min/max，可避免少数公里级空三飞点把裁剪盒与 tileset.json 包围盒撑大。
 func ComputeReconstructionBounds(rec Reconstruction) (BBox3D, bool) {
-	b := BBox3D{
-		Min: [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)},
-		Max: [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)},
-	}
+	xs := make([]float64, 0, len(rec.Points))
+	ys := make([]float64, 0, len(rec.Points))
+	zs := make([]float64, 0, len(rec.Points))
 	for _, pt := range rec.Points {
 		x, y, z := pt.Coordinates[0], pt.Coordinates[1], pt.Coordinates[2]
 		if !isFinite(x) || !isFinite(y) || !isFinite(z) {
 			continue
 		}
-		expandBox(&b, x, y, z)
-		b.Count++
+		xs = append(xs, x)
+		ys = append(ys, y)
+		zs = append(zs, z)
 	}
-	if b.Count == 0 {
+	if len(xs) == 0 {
 		return BBox3D{}, false
 	}
-	return b, true
+	sort.Float64s(xs)
+	sort.Float64s(ys)
+	sort.Float64s(zs)
+
+	const lowQ = 0.01
+	const highQ = 0.99
+	return BBox3D{
+		Min:   [3]float64{sortedQuantile(xs, lowQ), sortedQuantile(ys, lowQ), sortedQuantile(zs, lowQ)},
+		Max:   [3]float64{sortedQuantile(xs, highQ), sortedQuantile(ys, highQ), sortedQuantile(zs, highQ)},
+		Count: int64(len(xs)),
+	}, true
 }
 
-// BuildSplatClipOptions 基于稀疏点云包围盒推导合理的空间裁剪盒与最大高斯尺度上限。
+func sortedQuantile(sorted []float64, q float64) float64 {
+	if len(sorted) == 1 {
+		return sorted[0]
+	}
+	idx := int(math.Round(q * float64(len(sorted)-1)))
+	if idx < 0 {
+		idx = 0
+	} else if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
+}
+
+// BuildSplatClipOptions 基于稳健稀疏点云包围盒推导空间裁剪盒与最大高斯尺度上限。
 func BuildSplatClipOptions(scene BBox3D) PLYFilterOptions {
 	spanX := math.Max(scene.Max[0]-scene.Min[0], 1.0)
 	spanY := math.Max(scene.Max[1]-scene.Min[1], 1.0)
 	spanZ := math.Max(scene.Max[2]-scene.Min[2], 1.0)
 	spanXY := math.Max(spanX, spanY)
 
-	padXY := clampFloat(spanXY*0.5, 25.0, 500.0)
-	padZDown := clampFloat(spanZ*1.5, 25.0, 200.0)
-	padZUp := clampFloat(spanZ*2.0, 50.0, 300.0)
+	padXY := clampFloat(spanXY*0.15, 20.0, 80.0)
+	padZDown := clampFloat(spanZ*0.5, 10.0, 40.0)
+	padZUp := clampFloat(spanZ*0.8, 15.0, 60.0)
 
 	clip := BBox3D{
 		Min: [3]float64{scene.Min[0] - padXY, scene.Min[1] - padXY, scene.Min[2] - padZDown},
 		Max: [3]float64{scene.Max[0] + padXY, scene.Max[1] + padXY, scene.Max[2] + padZUp},
 	}
-	maxScale := clampFloat(spanXY*0.08, 3.0, 20.0)
+	maxScale := clampFloat(spanXY*0.03, 1.5, 8.0)
 	return PLYFilterOptions{
 		ClipBox:    &clip,
 		MinOpacity: 0.05,
