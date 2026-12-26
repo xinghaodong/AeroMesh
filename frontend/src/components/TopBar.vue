@@ -5,9 +5,7 @@ import {
   CloudDownloadOutline,
   CubeOutline,
   MoonOutline,
-  PlayOutline,
   SettingsOutline,
-  StopOutline,
   SunnyOutline
 } from '@vicons/ionicons5'
 import { useAppStore } from '../stores/appStore'
@@ -24,8 +22,10 @@ const statusDotColor = computed(() => {
 const statusLabel = computed(() => {
   const st = store.overview?.engineStatus
   const plan = store.overview?.plan
-  if (!st || st.state === 'stopped') return '引擎未启动'
-  if (st.state === 'starting') return '引擎启动中'
+  if (!st || st.state === 'stopped') {
+    return store.overview?.discoveredRoot ? '引擎准备中' : '未安装引擎'
+  }
+  if (st.state === 'starting') return '引擎准备中'
   if (st.state === 'running') {
     const q = plan?.effectiveParallelQueue || 1
     const th = plan?.effectiveMaxConcurrency || 8
@@ -70,24 +70,17 @@ function openSettings() {
     </div>
 
     <div class="am-topbar-right">
-      <button type="button" class="am-pill-btn soft-accent" :disabled="!store.isEngineRunning" @click="openNewTask">
-        <n-icon size="13"><AddOutline /></n-icon>
-        <span>新建任务</span>
-      </button>
-
-      <button
-        type="button"
-        class="am-pill-btn"
-        :class="store.isEngineRunning ? 'danger' : 'soft-accent'"
-        :disabled="store.engineBusy"
-        @click="store.toggleEngine"
-      >
-        <n-icon size="13">
-          <StopOutline v-if="store.isEngineRunning" />
-          <PlayOutline v-else />
-        </n-icon>
-        <span>{{ store.engineBusy ? '处理中...' : store.isEngineRunning ? '停止引擎' : '启动引擎' }}</span>
-      </button>
+      <n-tooltip :disabled="store.isEngineRunning" trigger="hover">
+        <template #trigger>
+          <span style="display: inline-flex">
+            <button type="button" class="am-pill-btn soft-accent" :disabled="!store.isEngineRunning" @click="openNewTask">
+              <n-icon size="13"><AddOutline /></n-icon>
+              <span>新建任务</span>
+            </button>
+          </span>
+        </template>
+        未检测到有效便携引擎，请先前往「引擎管理」导入或安装
+      </n-tooltip>
 
       <button type="button" class="am-pill-btn" @click="store.showEngineManager = true">
         <n-icon size="13"><CloudDownloadOutline /></n-icon>

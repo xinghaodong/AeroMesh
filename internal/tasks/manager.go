@@ -71,6 +71,10 @@ type TaskRecord struct {
 	TerrainError          string         `json:"terrainError,omitempty"`
 	HasOpenSfM            bool           `json:"hasOpenSfM,omitempty"`
 	HasSplat              bool           `json:"hasSplat,omitempty"`
+	HasSplatSourcePLY     bool           `json:"hasSplatSourcePly,omitempty"`
+	HasSourceMesh         bool           `json:"hasSourceMesh,omitempty"`
+	KeepSourceMesh        bool           `json:"keepSourceMesh,omitempty"`
+	HasClip               bool           `json:"hasClip,omitempty"`
 	SplatRunning          bool           `json:"splatRunning,omitempty"`
 	SplatError            string         `json:"splatError,omitempty"`
 	CustomOptions         map[string]any `json:"customOptions,omitempty"`
@@ -96,6 +100,7 @@ type uploadJob struct {
 // Manager coordinates multi-task queuing, zero-copy direct ODX execution, legacy NodeODX polling, and persistence.
 type Manager struct {
 	mu            sync.RWMutex
+	logFileMu     sync.Mutex
 	workDir       string
 	dataDir       string
 	tasks         map[string]*TaskRecord
@@ -275,7 +280,9 @@ func (m *Manager) EnqueueWithOptions(
 		UploadTotal:   len(images),
 		ImagesCount:   len(images),
 		CreatedAt:     time.Now().UnixMilli(),
-		CustomOptions: cleanCustom,
+		OutputDir:      "",
+		CustomOptions:  cleanCustom,
+		KeepSourceMesh: ExtractKeepSourceMesh(cleanCustom),
 	}
 
 	m.mu.Lock()
@@ -444,12 +451,21 @@ func (m *Manager) executeUploadAndTrack(job uploadJob) {
 	}
 
 	m.mu.Lock()
+	var taskDir string
+	var customOpts map[string]any
 	if cur, exists := m.tasks[job.taskID]; exists {
 		cur.NodeUUID = nodeUUID
-		cur.OutputDir = filepath.Join(m.dataDir, nodeUUID)
+		taskDir = filepath.Join(m.dataDir, nodeUUID)
+		cur.OutputDir = taskDir
+		customOpts = cur.CustomOptions
 		_ = m.saveLocked()
 	}
 	m.mu.Unlock()
+	if taskDir != "" {
+		if berr := persistTaskBoundaryFromOptions(taskDir, customOpts); berr != nil {
+			m.appendLog(job.taskID, fmt.Sprintf("[WARN] 写入 boundary.geojson 失败: %v", berr))
+		}
+	}
 
 	err = job.client.UploadImages(ctx, nodeUUID, job.images, func(up, tot int) {
 		m.mu.Lock()
@@ -571,9 +587,38 @@ func (m *Manager) pollTaskLoop(ctx context.Context, cancel context.CancelFunc, t
 	}
 }
 
-// AppendTaskLog appends an external subsystem log line (such as terrain tiling) to a task's log buffer.
+// AppendTaskLog appends an external subsystem log line (such as crop export, terrain tiling, or splatting)
+// to both the in-memory ring buffer and the task's persisted task_output.txt so logs survive app restarts.
 func (m *Manager) AppendTaskLog(taskID, line string) {
 	m.appendLog(taskID, line)
+	m.persistTaskLogLine(taskID, line)
+}
+
+func (m *Manager) persistTaskLogLine(taskID, line string) {
+	m.mu.RLock()
+	rec := m.tasks[taskID]
+	var outDir string
+	if rec != nil {
+		outDir = rec.OutputDir
+		if outDir == "" && rec.NodeUUID != "" {
+			outDir = filepath.Join(m.dataDir, rec.NodeUUID)
+		}
+	}
+	m.mu.RUnlock()
+	if outDir == "" {
+		return
+	}
+	if info, err := os.Stat(outDir); err != nil || !info.IsDir() {
+		return
+	}
+	m.logFileMu.Lock()
+	defer m.logFileMu.Unlock()
+	f, err := os.OpenFile(filepath.Join(outDir, "task_output.txt"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(line + "\n")
 }
 
 // SetTerrainState updates terrain slicing status, refreshes discovered terrain artifacts, and persists state.
@@ -721,6 +766,9 @@ func (m *Manager) refreshArtifactsLocked(rec *TaskRecord) {
 	rec.HasTerrainDSM = isFile(filepath.Join(tdir, "terrain_tiles", "dsm", "layer.json"))
 	rec.HasOpenSfM = isFile(filepath.Join(tdir, "opensfm", "reconstruction.json")) && isFile(filepath.Join(tdir, "opensfm", "reference_lla.json"))
 	rec.HasSplat = isFile(filepath.Join(tdir, "splat_tiles", "tileset.json"))
+	rec.HasSplatSourcePLY = isFile(filepath.Join(tdir, "splat_source.ply"))
+	rec.HasSourceMesh = isFile(filepath.Join(tdir, "odm_texturing", "odm_textured_model_geo.obj")) || isFile(filepath.Join(tdir, "odm_25dtexturing", "odm_textured_model_geo.obj"))
+	rec.HasClip = isFile(filepath.Join(tdir, "clip.json"))
 }
 
 func (m *Manager) sortedSnapshotLocked() []TaskRecord {

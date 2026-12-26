@@ -19,6 +19,7 @@ var taskArtifactWhitelist = map[string]struct{}{
 	// 交付成果目录
 	"3d_tiles":           {},
 	"splat_tiles":        {},
+	"splat_source.ply":   {},
 	"odm_orthophoto":     {},
 	"orthophoto_tiles":   {},
 	"odm_dem":            {},
@@ -29,13 +30,15 @@ var taskArtifactWhitelist = map[string]struct{}{
 	"entwine_pointcloud": {},
 	"odm_georeferencing": {},
 	// 元数据与日志
-	"options.json":    {},
-	"benchmark.txt":   {},
-	"cameras.json":    {},
-	"images.json":     {},
-	"img_list.txt":    {},
-	"log.json":        {},
-	"task_output.txt": {},
+	"options.json":     {},
+	"benchmark.txt":    {},
+	"cameras.json":     {},
+	"images.json":      {},
+	"img_list.txt":     {},
+	"log.json":         {},
+	"task_output.txt":  {},
+	"boundary.geojson": {},
+	"clip.json":        {},
 }
 
 // opensfmKeepFiles 仅保留高斯泼溅（3DGS）所需的轻量元数据，避免留存数 GB 的 undistorted/ 等缓存。
@@ -51,9 +54,14 @@ type CleanupResult struct {
 	ReclaimedBytes int64
 }
 
+// CleanupOptions 控制中间缓存清理的可选保留策略。
+type CleanupOptions struct {
+	KeepSourceMesh bool // 为 true 时保留 odm_texturing / odm_25dtexturing，支持事后真裁剪重切 3D Tiles
+}
+
 // CleanupIntermediateArtifacts removes non-whitelisted direct entries inside taskDir.
 // Call ONLY after a task completes successfully and any submodel 3D Tiles have been merged.
-func CleanupIntermediateArtifacts(taskDir string) (CleanupResult, error) {
+func CleanupIntermediateArtifacts(taskDir string, opts CleanupOptions) (CleanupResult, error) {
 	var res CleanupResult
 	clean := filepath.Clean(taskDir)
 	if clean == "" || clean == "." || clean == string(filepath.Separator) || clean == filepath.VolumeName(clean)+string(filepath.Separator) {
@@ -70,6 +78,9 @@ func CleanupIntermediateArtifacts(taskDir string) (CleanupResult, error) {
 		name := ent.Name()
 		lower := strings.ToLower(name)
 		if _, keep := taskArtifactWhitelist[lower]; keep {
+			continue
+		}
+		if opts.KeepSourceMesh && (lower == "odm_texturing" || lower == "odm_25dtexturing") {
 			continue
 		}
 		target := filepath.Join(clean, name)

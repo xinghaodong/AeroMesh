@@ -128,6 +128,380 @@ export class AppOverview {
 }
 
 /**
+ * BoundaryParseResult 描述边界文本或文件解析校验后的规范化结果。
+ */
+export class BoundaryParseResult {
+    /**
+     * Creates a new BoundaryParseResult instance.
+     * @param {Partial<BoundaryParseResult>} [$$source = {}] - The source object to create the BoundaryParseResult.
+     */
+    constructor($$source = {}) {
+        if (!("normalizedGeoJson" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["normalizedGeoJson"] = "";
+        }
+        if (!("info" in $$source)) {
+            /**
+             * @member
+             * @type {tasks$0.BoundaryInfo}
+             */
+            this["info"] = (new tasks$0.BoundaryInfo());
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["sourceName"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BoundaryParseResult instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {BoundaryParseResult}
+     */
+    static createFrom($$source = {}) {
+        const $$createField1_0 = $$createType7;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("info" in $$parsedSource) {
+            $$parsedSource["info"] = $$createField1_0($$parsedSource["info"]);
+        }
+        return new BoundaryParseResult(/** @type {Partial<BoundaryParseResult>} */($$parsedSource));
+    }
+}
+
+/**
+ * CropExportItemStatus 描述单个成果类型的预计或实际裁剪状态。
+ */
+export class CropExportItemStatus {
+    /**
+     * Creates a new CropExportItemStatus instance.
+     * @param {Partial<CropExportItemStatus>} [$$source = {}] - The source object to create the CropExportItemStatus.
+     */
+    constructor($$source = {}) {
+        if (!("key" in $$source)) {
+            /**
+             * "splat" | "dom" | "dsm" | "dtm" | "mesh" | "pointcloud"
+             * @member
+             * @type {string}
+             */
+            this["key"] = "";
+        }
+        if (!("label" in $$source)) {
+            /**
+             * 中文名称
+             * @member
+             * @type {string}
+             */
+            this["label"] = "";
+        }
+        if (!("status" in $$source)) {
+            /**
+             * "exact" | "unavailable" | "unsupported" | "missing" | "done" | "skipped" | "failed"
+             * @member
+             * @type {string}
+             */
+            this["status"] = "";
+        }
+        if (!("reason" in $$source)) {
+            /**
+             * 清晰中文说明
+             * @member
+             * @type {string}
+             */
+            this["reason"] = "";
+        }
+        if (!("originalBytes" in $$source)) {
+            /**
+             * 原成果字节数
+             * @member
+             * @type {number}
+             */
+            this["originalBytes"] = 0;
+        }
+        if (!("exportedBytes" in $$source)) {
+            /**
+             * 导出字节数（仅导出后填充）
+             * @member
+             * @type {number}
+             */
+            this["exportedBytes"] = 0;
+        }
+        if (!("fileCount" in $$source)) {
+            /**
+             * 导出文件数（仅导出后填充）
+             * @member
+             * @type {number}
+             */
+            this["fileCount"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CropExportItemStatus instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {CropExportItemStatus}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CropExportItemStatus(/** @type {Partial<CropExportItemStatus>} */($$parsedSource));
+    }
+}
+
+/**
+ * CropExportPlan 描述导出前的预估信息与每个成果的可裁剪能力。
+ */
+export class CropExportPlan {
+    /**
+     * Creates a new CropExportPlan instance.
+     * @param {Partial<CropExportPlan>} [$$source = {}] - The source object to create the CropExportPlan.
+     */
+    constructor($$source = {}) {
+        if (!("taskId" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["taskId"] = "";
+        }
+        if (!("taskDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["taskDir"] = "";
+        }
+        if (!("hasClip" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasClip"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["disabledReason"] = undefined;
+        }
+        if (!("suggestedOutName" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["suggestedOutName"] = "";
+        }
+        if (!("outDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["outDir"] = "";
+        }
+        if (!("outDirExists" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["outDirExists"] = false;
+        }
+        if (!("keepCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["keepCount"] = 0;
+        }
+        if (!("cutCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["cutCount"] = 0;
+        }
+        if (!("hasZRange" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasZRange"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number[] | undefined}
+             */
+            this["zRange"] = undefined;
+        }
+        if (!("keepAreaSqM" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["keepAreaSqM"] = 0;
+        }
+        if (!("keepAreaMu" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["keepAreaMu"] = 0;
+        }
+        if (!("hasSourcePly" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasSourcePly"] = false;
+        }
+        if (!("hasSourceMesh" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasSourceMesh"] = false;
+        }
+        if (!("hasObj2Tiles" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasObj2Tiles"] = false;
+        }
+        if (!("hasSourceLaz" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasSourceLaz"] = false;
+        }
+        if (!("hasPointCloudTools" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasPointCloudTools"] = false;
+        }
+        if (!("hasGdalWarp" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasGdalWarp"] = false;
+        }
+        if (!("canExportAny" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["canExportAny"] = false;
+        }
+        if (!("items" in $$source)) {
+            /**
+             * @member
+             * @type {CropExportItemStatus[]}
+             */
+            this["items"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CropExportPlan instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {CropExportPlan}
+     */
+    static createFrom($$source = {}) {
+        const $$createField20_0 = $$createType9;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("items" in $$parsedSource) {
+            $$parsedSource["items"] = $$createField20_0($$parsedSource["items"]);
+        }
+        return new CropExportPlan(/** @type {Partial<CropExportPlan>} */($$parsedSource));
+    }
+}
+
+/**
+ * CropExportResult 描述真裁剪导出完成后的实际产出统计。
+ */
+export class CropExportResult {
+    /**
+     * Creates a new CropExportResult instance.
+     * @param {Partial<CropExportResult>} [$$source = {}] - The source object to create the CropExportResult.
+     */
+    constructor($$source = {}) {
+        if (!("outputDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["outputDir"] = "";
+        }
+        if (!("fileCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["fileCount"] = 0;
+        }
+        if (!("originalBytes" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["originalBytes"] = 0;
+        }
+        if (!("exportedBytes" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["exportedBytes"] = 0;
+        }
+        if (!("elapsedSec" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["elapsedSec"] = 0;
+        }
+        if (!("items" in $$source)) {
+            /**
+             * @member
+             * @type {CropExportItemStatus[]}
+             */
+            this["items"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CropExportResult instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {CropExportResult}
+     */
+    static createFrom($$source = {}) {
+        const $$createField5_0 = $$createType9;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("items" in $$parsedSource) {
+            $$parsedSource["items"] = $$createField5_0($$parsedSource["items"]);
+        }
+        return new CropExportResult(/** @type {Partial<CropExportResult>} */($$parsedSource));
+    }
+}
+
+/**
  * SplatRunOptions 控制桌面端启动高斯泼溅训练与切片的参数。
  */
 export class SplatRunOptions {
@@ -163,6 +537,22 @@ export class SplatRunOptions {
              * @type {number}
              */
             this["maxSplats"] = 0;
+        }
+        if (!("filterPreset" in $$source)) {
+            /**
+             * "standard" | "tight"
+             * @member
+             * @type {string}
+             */
+            this["filterPreset"] = "";
+        }
+        if (!("keepSourcePly" in $$source)) {
+            /**
+             * 是否在任务目录保留 splat_source.ply（约 300~500MB，便于后续真裁剪重切）
+             * @member
+             * @type {boolean}
+             */
+            this["keepSourcePly"] = false;
         }
         if (!("force" in $$source)) {
             /**
@@ -303,3 +693,6 @@ const $$createType3 = engine$0.Status.createFrom;
 const $$createType4 = $Create.Array($Create.Any);
 const $$createType5 = tasks$0.TaskRecord.createFrom;
 const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = tasks$0.BoundaryInfo.createFrom;
+const $$createType8 = CropExportItemStatus.createFrom;
+const $$createType9 = $Create.Array($$createType8);

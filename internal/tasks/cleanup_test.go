@@ -20,6 +20,8 @@ func TestCleanupIntermediateArtifacts(t *testing.T) {
 		"task_output.txt",
 		"benchmark.txt",
 		"options.json",
+		"boundary.geojson",
+		"clip.json",
 	}
 	for _, rel := range mustKeep {
 		p := filepath.Join(dir, rel)
@@ -52,7 +54,7 @@ func TestCleanupIntermediateArtifacts(t *testing.T) {
 		}
 	}
 
-	res, err := CleanupIntermediateArtifacts(dir)
+	res, err := CleanupIntermediateArtifacts(dir, CleanupOptions{})
 	if err != nil {
 		t.Fatalf("cleanup failed: %v", err)
 	}
@@ -110,7 +112,7 @@ func TestCleanupPreservesOpenSfMSplatMetadata(t *testing.T) {
 		}
 	}
 
-	res, err := CleanupIntermediateArtifacts(dir)
+	res, err := CleanupIntermediateArtifacts(dir, CleanupOptions{})
 	if err != nil {
 		t.Fatalf("cleanup failed: %v", err)
 	}
@@ -126,6 +128,36 @@ func TestCleanupPreservesOpenSfMSplatMetadata(t *testing.T) {
 	for _, rel := range dropOpenSfM {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("expected OpenSfM intermediate %s to be deleted", rel)
+		}
+	}
+}
+
+func TestCleanupKeepSourceMesh(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{
+		filepath.Join("odm_texturing", "odm_textured_model_geo.obj"),
+		filepath.Join("odm_25dtexturing", "odm_textured_model_geo.obj"),
+		filepath.Join("odm_meshing", "odm_mesh.ply"),
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := CleanupIntermediateArtifacts(dir, CleanupOptions{KeepSourceMesh: true})
+	if err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+	if len(res.RemovedEntries) != 1 || res.RemovedEntries[0] != "odm_meshing" {
+		t.Fatalf("expected only odm_meshing removed, got %+v", res.RemovedEntries)
+	}
+	for _, keep := range []string{"odm_texturing", "odm_25dtexturing"} {
+		if _, err := os.Stat(filepath.Join(dir, keep)); err != nil {
+			t.Fatalf("expected %s to survive when KeepSourceMesh=true: %v", keep, err)
 		}
 	}
 }

@@ -7,11 +7,13 @@
 package viewer
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -26,6 +28,8 @@ import (
 	"sync"
 	"time"
 )
+
+const maxClipJSONBytes = 512 * 1024 // /api/clip POST 请求体上限 512 KB
 
 func init() {
 	_ = mime.AddExtensionType(".glb", "model/gltf-binary")
@@ -185,10 +189,6 @@ func (s *Server) TaskTilesURL(uuid string) (tilesetURL string, previewURL string
 }
 
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	if strings.ContainsRune(r.URL.Path, '\x00') {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -226,6 +226,16 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	// /api/clip 支持 GET / POST / DELETE，其余端点仅允许 GET / HEAD。
+	if subPath == "api/clip" {
+		s.serveTaskClip(w, r, dataDir)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 
 	switch {
 	case subPath == "view":
@@ -317,10 +327,161 @@ func (s *Server) serveTaskMeta(w http.ResponseWriter, r *http.Request, token, da
 		"hasOrthoTiles":       hasOrthoTiles,
 		"orthoMinZoom":        orthoMinZoom,
 		"orthoMaxZoom":        orthoMaxZoom,
+		"hasClip":             fileExists(filepath.Join(dataDir, uuid, "clip.json")),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) serveTaskClip(w http.ResponseWriter, r *http.Request, dataDir string) {
+	uuid := strings.TrimSpace(r.URL.Query().Get("uuid"))
+	taskDir, status, err := resolveTaskDir(dataDir, uuid)
+	if err != nil {
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	clipPath := filepath.Join(taskDir, "clip.json")
+
+	switch r.Method {
+	case http.MethodGet:
+		raw, rerr := os.ReadFile(clipPath)
+		if rerr != nil {
+			if os.IsNotExist(rerr) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"exists": false,
+					"clip":   nil,
+				})
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "读取 clip.json 失败")
+			return
+		}
+		if !isStrictJSONObject(raw) {
+			writeJSONError(w, http.StatusInternalServerError, "clip.json 内容不是合法的 JSON 对象")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"exists": true,
+			"clip":   json.RawMessage(bytes.TrimSpace(raw)),
+		})
+
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, maxClipJSONBytes)
+		body, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(rerr, &maxErr) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "clip.json 超过 512 KB 大小上限")
+				return
+			}
+			writeJSONError(w, http.StatusBadRequest, "读取请求体失败")
+			return
+		}
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) == 0 || !isStrictJSONObject(trimmed) {
+			writeJSONError(w, http.StatusBadRequest, "请求体必须是合法的 JSON 对象")
+			return
+		}
+		if werr := writeFileAtomic(taskDir, clipPath, trimmed); werr != nil {
+			writeJSONError(w, http.StatusInternalServerError, werr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"exists": true,
+			"bytes":  len(trimmed),
+		})
+
+	case http.MethodDelete:
+		rerr := os.Remove(clipPath)
+		if rerr != nil {
+			if os.IsNotExist(rerr) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":      true,
+					"deleted": false,
+				})
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "删除 clip.json 失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"deleted": true,
+		})
+
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET / POST / DELETE 方法")
+	}
+}
+
+func resolveTaskDir(dataDir, uuid string) (string, int, error) {
+	if uuid == "" || uuid == "." || uuid == ".." || strings.Contains(uuid, "..") || strings.ContainsAny(uuid, `/\`) || strings.ContainsRune(uuid, '\x00') {
+		return "", http.StatusBadRequest, errors.New("无效的任务 uuid")
+	}
+	rootAbs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", http.StatusInternalServerError, errors.New("解析数据目录失败")
+	}
+	target := filepath.Join(rootAbs, uuid)
+	rel, err := filepath.Rel(rootAbs, target)
+	if err != nil || rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Base(target) != uuid {
+		return "", http.StatusForbidden, errors.New("任务目录超出允许范围")
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() {
+		return "", http.StatusNotFound, errors.New("任务目录不存在")
+	}
+	return target, 0, nil
+}
+
+func isStrictJSONObject(data []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return false
+	}
+	var trailing any
+	return dec.Decode(&trailing) == io.EOF
+}
+
+func writeFileAtomic(dir, target string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".clip-*.json.tmp")
+	if err != nil {
+		return errors.New("创建临时 clip.json 失败")
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return errors.New("写入临时 clip.json 失败")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return errors.New("刷盘临时 clip.json 失败")
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return errors.New("关闭临时 clip.json 失败")
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return errors.New("替换 clip.json 失败")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
 }
 
 func (s *Server) hasCesium(cesiumDir string, embeddedDist fs.FS) bool {

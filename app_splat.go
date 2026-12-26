@@ -43,11 +43,13 @@ type SplatToolchainStatus struct {
 
 // SplatRunOptions 控制桌面端启动高斯泼溅训练与切片的参数。
 type SplatRunOptions struct {
-	TotalSteps    int  `json:"totalSteps"`
-	MaxResolution int  `json:"maxResolution"`
-	SHDegree      int  `json:"shDegree"`
-	MaxSplats     int  `json:"maxSplats"`
-	Force         bool `json:"force"`
+	TotalSteps    int    `json:"totalSteps"`
+	MaxResolution int    `json:"maxResolution"`
+	SHDegree      int    `json:"shDegree"`
+	MaxSplats     int    `json:"maxSplats"`
+	FilterPreset  string `json:"filterPreset"`  // "standard" | "tight"
+	KeepSourcePLY bool   `json:"keepSourcePly"` // 是否在任务目录保留 splat_source.ply（约 300~500MB，便于后续真裁剪重切）
+	Force         bool   `json:"force"`
 }
 
 func (a *App) splatInstallDir() string {
@@ -365,6 +367,11 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 		}
 	}
 
+	filterPreset := strings.ToLower(strings.TrimSpace(opts.FilterPreset))
+	if filterPreset != splat.FilterPresetTight {
+		filterPreset = splat.FilterPresetStandard
+	}
+
 	a.mu.Lock()
 	if _, running := a.splatCancels[taskID]; running {
 		a.mu.Unlock()
@@ -378,7 +385,7 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 	if !tc.HasGPU {
 		a.tasks.AppendTaskLog(taskID, "[AeroMesh] 提示：未检测到 NVIDIA 独显，将通过 Vulkan/核显运行（耗时较长，建议小场景预览）")
 	}
-	a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 开始生成高斯泼溅（steps=%d, maxRes=%d, maxSplats=%d, sh=%d，仅供可视化展示、不可量测）", totalSteps, maxRes, maxSplats, shDegree))
+	a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 开始生成高斯泼溅（steps=%d, maxRes=%d, maxSplats=%d, sh=%d, filter=%s, keepSourcePly=%v，仅供可视化展示、不可量测）", totalSteps, maxRes, maxSplats, shDegree, filterPreset, opts.KeepSourcePLY))
 
 	go func() {
 		defer func() {
@@ -388,7 +395,7 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 			a.mu.Unlock()
 		}()
 
-		err := a.runSplatPipeline(ctx, taskID, taskDir, rec.PhotoDir, tc, totalSteps, maxRes, shDegree, maxSplats)
+		err := a.runSplatPipeline(ctx, taskID, taskDir, rec.PhotoDir, tc, totalSteps, maxRes, shDegree, maxSplats, filterPreset, opts.KeepSourcePLY)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				a.tasks.AppendTaskLog(taskID, "[AeroMesh] 高斯泼溅任务已取消。")
@@ -410,6 +417,8 @@ func (a *App) runSplatPipeline(
 	taskID, taskDir, photoDir string,
 	tc SplatToolchainStatus,
 	totalSteps, maxRes, shDegree, maxSplats int,
+	filterPreset string,
+	keepSourcePLY bool,
 ) error {
 	recPath := filepath.Join(taskDir, "opensfm", "reconstruction.json")
 	llaPath := filepath.Join(taskDir, "opensfm", "reference_lla.json")
@@ -480,9 +489,23 @@ func (a *App) runSplatPipeline(
 		return err
 	}
 
+	if keepSourcePLY {
+		dstSource := filepath.Join(taskDir, "splat_source.ply")
+		if cerr := copyFileAtomic(plyPath, dstSource); cerr != nil {
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 警告：保留高斯源 PLY 失败：%v", cerr))
+		} else if info, serr := os.Stat(dstSource); serr == nil {
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 已保留高斯源 PLY：splat_source.ply（%.1f MB，便于后续按画框真裁剪重切）", float64(info.Size())/(1024*1024)))
+		}
+	}
+
 	tileInputPLY := plyPath
 	if sceneBounds, ok := splat.ComputeReconstructionBounds(rec); ok {
-		filterOpts := splat.BuildSplatClipOptions(sceneBounds)
+		filterOpts, filterNote, oerr := splat.ResolveSplatClipOptions(plyPath, sceneBounds, filterPreset)
+		if oerr != nil {
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 警告：计算裁剪参数失败（回退 standard）：%v", oerr))
+			filterOpts = splat.BuildSplatClipOptions(sceneBounds)
+			filterNote = splat.FilterPresetStandard
+		}
 		filteredPLY := filepath.Join(exportDir, "filtered.ply")
 		fstats, ferr := splat.FilterPLYOutliers(plyPath, filteredPLY, filterOpts)
 		if ferr != nil {
@@ -491,8 +514,8 @@ func (a *App) runSplatPipeline(
 			a.tasks.AppendTaskLog(taskID, "[AeroMesh] 警告：飞点裁剪后剩余 0 个高斯，回退原始 PLY")
 		} else {
 			dropped := fstats.Total - fstats.Kept
-			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 已裁剪飞点/雾块高斯 %d 个（保留 %d / %d；越界=%d 透明=%d 超大=%d 无效=%d）",
-				dropped, fstats.Kept, fstats.Total, fstats.DroppedOutside, fstats.DroppedOpacity, fstats.DroppedScale, fstats.DroppedInvalid))
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] [%s] 已裁剪飞点/雾块高斯 %d 个（保留 %d / %d；越界=%d 透明=%d 超大=%d 无效=%d）",
+				filterNote, dropped, fstats.Kept, fstats.Total, fstats.DroppedOutside, fstats.DroppedOpacity, fstats.DroppedScale, fstats.DroppedInvalid))
 			tileInputPLY = filteredPLY
 		}
 	}

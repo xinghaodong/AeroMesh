@@ -10,7 +10,6 @@ package tasks
 import (
 	"aeromesh/internal/nodeodx"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -410,6 +409,23 @@ func filterUnsupportedExtended(opts []nodeodx.TaskOption, schema []OptionSchemaI
 	return out
 }
 
+// KeepSourceMeshOptionKey 是 AeroMesh 宿主托管的可选开关（不透传给 ODX 引擎）：
+// 开启后任务完成时不自动删除 odm_texturing / odm_25dtexturing，用于事后真裁剪重切 3D Tiles。
+const KeepSourceMeshOptionKey = "aeromesh-keep-source-mesh"
+
+// ExtractKeepSourceMesh 从自定义参数中读取是否保留源网格开关。
+func ExtractKeepSourceMesh(customOptions map[string]any) bool {
+	if len(customOptions) == 0 {
+		return false
+	}
+	v, ok := customOptions[KeepSourceMeshOptionKey]
+	if !ok || v == nil {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && b
+}
+
 // ValidateAndMergeOptions validates custom overrides against schema and merges them onto preset options.
 // max-concurrency is always enforced by the host scheduler.
 func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]any, schema []OptionSchemaItem) ([]nodeodx.TaskOption, map[string]any, error) {
@@ -425,6 +441,19 @@ func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]an
 
 	clean := make(map[string]any, len(overrides))
 	for k, v := range overrides {
+		if k == KeepSourceMeshOptionKey {
+			if v == nil {
+				continue
+			}
+			b, ok := v.(bool)
+			if !ok {
+				return nil, nil, fmt.Errorf("参数 %q 必须为布尔值", k)
+			}
+			if b {
+				clean[k] = true
+			}
+			continue
+		}
 		if BlockedOptionNames[k] {
 			return nil, nil, fmt.Errorf("参数 %q 由系统托管，不允许手动覆盖", k)
 		}
@@ -455,6 +484,10 @@ func ValidateAndMergeOptions(preset string, maxConc int, overrides map[string]an
 		indexByName[opt.Name] = i
 	}
 	for k, v := range clean {
+		if k == KeepSourceMeshOptionKey {
+			// AeroMesh 宿主开关，不传递给 ODX 命令行
+			continue
+		}
 		if idx, exists := indexByName[k]; exists {
 			merged[idx].Value = v
 		} else {
@@ -555,10 +588,11 @@ func validateOptionValue(spec OptionSchemaItem, val any) (any, bool, error) {
 			return nil, false, nil
 		}
 		if spec.Name == "boundary" {
-			var obj map[string]any
-			if err := json.Unmarshal([]byte(str), &obj); err != nil || obj == nil {
-				return nil, false, errors.New("参数 \"boundary\" 必须是合法的 GeoJSON 对象字符串")
+			normalized, _, err := ParseAndValidateBoundary(str)
+			if err != nil {
+				return nil, false, fmt.Errorf("参数 \"boundary\" 校验失败：%w", err)
 			}
+			return normalized, true, nil
 		}
 		return str, true, nil
 	}

@@ -6,6 +6,7 @@ import {
   CancelEngineInstall,
   CancelSplatPackInstall,
   CancelTask,
+  CancelTaskCropExport,
   CancelTaskSplat,
   CheckAppUpdate,
   ClearTaskLogs,
@@ -14,6 +15,7 @@ import {
   DeleteSplatPack,
   EnqueueTask,
   EnqueueTaskWithOptions,
+  ExportTaskCropped,
   FetchEngineManifest,
   FetchSplatManifest,
   GenerateTaskSplat,
@@ -27,15 +29,20 @@ import {
   ImportLocalSplatPack,
   InstallVCRedist,
   OpenFolder,
+  OpenRawDirPreview,
   OpenTaskPreview,
+  ParseBoundaryText,
+  PreviewTaskCropExport,
+  ReadTaskBoundary,
   RemoveTask,
   SaveSettings,
+  SaveTaskBoundary,
+  SelectAndParseBoundaryFile,
   StartAppSelfUpdate,
-  StartEngine,
   StartEngineOnlineInstall,
   StartSplatPackOnlineInstall,
-  StopEngine,
   SwitchEngineVersion,
+  ValidateBoundaryFilePath,
   BrowseArchiveFile
 } from '../../bindings/aeromesh/app'
 import { Call, Events, Window } from '@wailsio/runtime'
@@ -57,9 +64,11 @@ export const useAppStore = defineStore('aeromesh', () => {
   const engineLogs = ref([])
   const taskLogsMap = ref({})
 
-  const engineBusy = ref(false)
   const taskSubmitting = ref(false)
   const removingTaskId = ref('')
+  const cropExportRunningMap = ref({})
+  const cropExportResultMap = ref({})
+  const cropExportErrorMap = ref({})
   const deletingEngineVersion = ref('')
   const switchingEngineVersion = ref('')
   const showNewTask = ref(false)
@@ -164,23 +173,6 @@ export const useAppStore = defineStore('aeromesh', () => {
     }
   }
 
-  async function toggleEngine() {
-    engineBusy.value = true
-    try {
-      if (isEngineRunning.value) {
-        await StopEngine()
-      } else {
-        await StartEngine()
-      }
-      await refreshAll()
-    } catch (err) {
-      engineLogs.value.push(`[ERROR] ${err?.message || err}`)
-      logTab.value = 'engine'
-    } finally {
-      engineBusy.value = false
-    }
-  }
-
   async function pickDirectory(current) {
     return BrowseDirectory('选择目录', current || '')
   }
@@ -237,6 +229,13 @@ export const useAppStore = defineStore('aeromesh', () => {
       const rec = hasCustom
         ? await EnqueueTaskWithOptions(name, photoDir, preset, customOptions)
         : await EnqueueTask(name, photoDir, preset)
+      if (rec?.outputDir && customOptions?.boundary) {
+        try {
+          await SaveTaskBoundary(rec.outputDir, String(customOptions.boundary))
+        } catch (err) {
+          engineLogs.value.push(`[WARN] 写入任务 boundary.geojson 失败: ${err?.message || err}`)
+        }
+      }
       await selectTask(rec.id)
       logTab.value = 'task'
       return true
@@ -246,6 +245,28 @@ export const useAppStore = defineStore('aeromesh', () => {
     } finally {
       taskSubmitting.value = false
     }
+  }
+
+  async function parseBoundaryText(raw) {
+    return ParseBoundaryText(raw)
+  }
+
+  async function selectAndParseBoundaryFile() {
+    return SelectAndParseBoundaryFile()
+  }
+
+  async function validateBoundaryFilePath(path) {
+    return ValidateBoundaryFilePath(path)
+  }
+
+  async function saveTaskBoundary(taskDir, geojson) {
+    return SaveTaskBoundary(taskDir, geojson)
+  }
+
+  async function readTaskBoundary(taskDir) {
+    if (!taskDir?.trim()) return null
+    const res = await ReadTaskBoundary(taskDir.trim())
+    return res?.normalizedGeoJson ? res : null
   }
 
   async function cancelTask(id) {
@@ -321,6 +342,8 @@ export const useAppStore = defineStore('aeromesh', () => {
         maxResolution: Number(opts.maxResolution) || 1600,
         shDegree: Number.isFinite(Number(opts.shDegree)) ? Number(opts.shDegree) : 3,
         maxSplats: Number(opts.maxSplats) || 0,
+        filterPreset: opts.filterPreset === 'tight' ? 'tight' : 'standard',
+        keepSourcePly: Boolean(opts.keepSourcePly),
         force: Boolean(opts.force)
       })
       return ''
@@ -328,6 +351,57 @@ export const useAppStore = defineStore('aeromesh', () => {
       const msg = err?.message || String(err)
       engineLogs.value.push(`[ERROR] 高斯泼溅生成失败: ${msg}`)
       return msg
+    }
+  }
+
+  async function previewTaskCropExport(id, outName = '') {
+    return await PreviewTaskCropExport(id, outName)
+  }
+
+  async function openRawDirPreview(dirPath) {
+    if (!dirPath) return
+    try {
+      await OpenRawDirPreview(dirPath)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 打开导出副本预览失败: ${err?.message || err}`)
+    }
+  }
+
+  function startCropExportBackground(id, outName = '', selectedKeys = []) {
+    if (!id || cropExportRunningMap.value[id]) return
+    cropExportRunningMap.value = { ...cropExportRunningMap.value, [id]: true }
+    const nextErr = { ...cropExportErrorMap.value }
+    delete nextErr[id]
+    cropExportErrorMap.value = nextErr
+    logTab.value = 'task'
+    ExportTaskCropped(id, outName, selectedKeys)
+      .then((res) => {
+        cropExportResultMap.value = { ...cropExportResultMap.value, [id]: res }
+      })
+      .catch((err) => {
+        const msg = err?.message || String(err)
+        cropExportErrorMap.value = { ...cropExportErrorMap.value, [id]: msg }
+        engineLogs.value.push(`[ERROR] 真裁剪导出失败: ${msg}`)
+      })
+      .finally(() => {
+        const nextRun = { ...cropExportRunningMap.value }
+        delete nextRun[id]
+        cropExportRunningMap.value = nextRun
+      })
+  }
+
+  async function exportTaskCropped(id, outName = '', selectedKeys = []) {
+    if (!id) throw new Error('任务 ID 为空')
+    logTab.value = 'task'
+    return await ExportTaskCropped(id, outName, selectedKeys)
+  }
+
+  async function cancelCropExport(id) {
+    if (!id) return
+    try {
+      await CancelTaskCropExport(id)
+    } catch (err) {
+      engineLogs.value.push(`[ERROR] 取消真裁剪导出失败: ${err?.message || err}`)
     }
   }
 
@@ -717,9 +791,11 @@ export const useAppStore = defineStore('aeromesh', () => {
     selectedTaskLogs,
     engineState,
     isEngineRunning,
-    engineBusy,
     taskSubmitting,
     removingTaskId,
+    cropExportRunningMap,
+    cropExportResultMap,
+    cropExportErrorMap,
     deletingEngineVersion,
     switchingEngineVersion,
     showNewTask,
@@ -745,21 +821,30 @@ export const useAppStore = defineStore('aeromesh', () => {
     toggleTheme,
     selectTask,
     refreshAll,
-    toggleEngine,
     pickDirectory,
     saveSettings,
     loadOptionsCatalog,
     countPhotosInDir,
     estimateTask,
     enqueueTask,
+    parseBoundaryText,
+    selectAndParseBoundaryFile,
+    validateBoundaryFilePath,
+    saveTaskBoundary,
+    readTaskBoundary,
     cancelTask,
     removeTask,
     openFolder,
+    openRawDirPreview,
     openPreview,
     generateTerrain,
     refreshSplatToolchain,
     generateSplat,
     cancelSplat,
+    previewTaskCropExport,
+    startCropExportBackground,
+    cancelCropExport,
+    exportTaskCropped,
     fetchSplatManifest,
     startOnlineSplatInstall,
     cancelOnlineSplatInstall,

@@ -282,13 +282,13 @@ onBeforeUnmount(() => {
                 暂停下载 (保留断点)
               </button>
             </template>
-            <n-tooltip v-else-if="isSameBuildInstalled" :disabled="!store.isEngineRunning" placement="top">
+            <n-tooltip v-else-if="isSameBuildInstalled" :disabled="store.activeQueueCount === 0" placement="top">
               <template #trigger>
                 <span style="display: inline-flex">
                   <button
                     type="button"
                     class="am-pill-btn solid-accent"
-                    :disabled="store.isEngineRunning || store.updaterBusy || !!store.switchingEngineVersion"
+                    :disabled="store.activeQueueCount > 0 || store.updaterBusy || !!store.switchingEngineVersion"
                     @click="handleSwitchVersion(matchedInstalledVersion.version)"
                   >
                     <span v-if="store.switchingEngineVersion === matchedInstalledVersion.version" class="am-spin"></span>
@@ -296,7 +296,7 @@ onBeforeUnmount(() => {
                   </button>
                 </span>
               </template>
-              请先停止运行中的引擎再切换版本
+              当前有建模任务正在运行，请等待完成后再切换版本
             </n-tooltip>
             <button
               v-else
@@ -368,7 +368,7 @@ onBeforeUnmount(() => {
 
       <div class="am-section-header">
         <div class="am-section-title">{{ IS_OFFLINE_BUILD ? '二、' : '三、' }}已安装版本与回滚管理 ({{ store.engineVersions.length }})</div>
-        <span v-if="store.isEngineRunning" class="am-inline-hint">引擎运行中，切换需先停止引擎</span>
+        <span v-if="store.activeQueueCount > 0" class="am-inline-hint">有建模任务运行中，暂不可切换版本</span>
       </div>
       <div class="am-group-card" style="margin-bottom: 14px">
         <div class="am-form-row compact">
@@ -402,13 +402,13 @@ onBeforeUnmount(() => {
             </div>
             <div class="am-row-compact">
               <button v-if="v.path" type="button" class="am-pill-btn" @click="handleOpenFolder(v.path)">打开</button>
-              <n-tooltip v-if="!v.isActive" :disabled="!store.isEngineRunning" placement="top">
+              <n-tooltip v-if="!v.isActive" :disabled="store.activeQueueCount === 0" placement="top">
                 <template #trigger>
                   <span style="display: inline-flex">
                     <button
                       type="button"
                       class="am-pill-btn"
-                      :disabled="store.isEngineRunning || store.updaterBusy || !!store.switchingEngineVersion || store.deletingEngineVersion === v.version"
+                      :disabled="store.activeQueueCount > 0 || store.updaterBusy || !!store.switchingEngineVersion || store.deletingEngineVersion === v.version"
                       @click="handleSwitchVersion(v.version)"
                     >
                       <span v-if="store.switchingEngineVersion === v.version" class="am-spin"></span>
@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
                     </button>
                   </span>
                 </template>
-                请先停止运行中的引擎再切换版本
+                当前有建模任务正在运行，请等待完成后再切换版本
               </n-tooltip>
               <n-popconfirm
                 v-if="!v.isActive"

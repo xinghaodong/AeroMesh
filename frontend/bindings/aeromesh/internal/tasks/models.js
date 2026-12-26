@@ -7,6 +7,83 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
+ * BoundaryInfo 描述校验通过后的建模范围几何摘要。
+ */
+export class BoundaryInfo {
+    /**
+     * Creates a new BoundaryInfo instance.
+     * @param {Partial<BoundaryInfo>} [$$source = {}] - The source object to create the BoundaryInfo.
+     */
+    constructor($$source = {}) {
+        if (!("vertexCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["vertexCount"] = 0;
+        }
+        if (!("areaSqM" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["areaSqM"] = 0;
+        }
+        if (!("areaMu" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["areaMu"] = 0;
+        }
+        if (!("bbox" in $$source)) {
+            /**
+             * @member
+             * @type {number[]}
+             */
+            this["bbox"] = Array.from({ length: 4 }, () => 0);
+        }
+        if (!("center" in $$source)) {
+            /**
+             * @member
+             * @type {number[]}
+             */
+            this["center"] = Array.from({ length: 2 }, () => 0);
+        }
+        if (!("hasInnerRings" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasInnerRings"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string[] | undefined}
+             */
+            this["warnings"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BoundaryInfo instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {BoundaryInfo}
+     */
+    static createFrom($$source = {}) {
+        const $$createField6_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("warnings" in $$parsedSource) {
+            $$parsedSource["warnings"] = $$createField6_0($$parsedSource["warnings"]);
+        }
+        return new BoundaryInfo(/** @type {Partial<BoundaryInfo>} */($$parsedSource));
+    }
+}
+
+/**
  * OptionGroupMeta describes a UI category for ODX parameters.
  */
 export class OptionGroupMeta {
@@ -473,6 +550,34 @@ export class TaskRecord {
              * @member
              * @type {boolean | undefined}
              */
+            this["hasSplatSourcePly"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["hasSourceMesh"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["keepSourceMesh"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["hasClip"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
             this["splatRunning"] = undefined;
         }
         if (/** @type {any} */(false)) {
@@ -499,10 +604,10 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
-        const $$createField34_0 = $$createType5;
+        const $$createField38_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("customOptions" in $$parsedSource) {
-            $$parsedSource["customOptions"] = $$createField34_0($$parsedSource["customOptions"]);
+            $$parsedSource["customOptions"] = $$createField38_0($$parsedSource["customOptions"]);
         }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }

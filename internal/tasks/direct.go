@@ -80,17 +80,18 @@ func (m *Manager) EnqueueDirect(
 	nodeUUID := newUUIDv4()
 	taskDir := filepath.Join(m.dataDir, nodeUUID)
 	rec := TaskRecord{
-		ID:            id,
-		NodeUUID:      nodeUUID,
-		Name:          cleanName,
-		PhotoDir:      cleanPhoto,
-		Preset:        normPreset,
-		Status:        StateWaiting,
-		UploadTotal:   len(images),
-		ImagesCount:   len(images),
-		CreatedAt:     time.Now().UnixMilli(),
-		OutputDir:     taskDir,
-		CustomOptions: cleanCustom,
+		ID:             id,
+		NodeUUID:       nodeUUID,
+		Name:           cleanName,
+		PhotoDir:       cleanPhoto,
+		Preset:         normPreset,
+		Status:         StateWaiting,
+		UploadTotal:    len(images),
+		ImagesCount:    len(images),
+		CreatedAt:      time.Now().UnixMilli(),
+		OutputDir:      taskDir,
+		CustomOptions:  cleanCustom,
+		KeepSourceMesh: ExtractKeepSourceMesh(cleanCustom),
 	}
 
 	m.mu.Lock()
@@ -355,10 +356,20 @@ func (m *Manager) executeDirectJob(job directJob) {
 		writeLog(fmt.Sprintf("[AeroMesh] 已自动合并 %d 个分块子模型的 3D Tiles（硬链接 %d / 拷贝 %d，共 %d 个根节点）", res.SubmodelCount, res.LinkedFiles, res.CopiedFiles, res.ChildCount))
 	}
 
-	if cres, cerr := CleanupIntermediateArtifacts(taskDir); cerr != nil {
+	var keepSourceMesh bool
+	m.mu.RLock()
+	if cur, exists := m.tasks[job.taskID]; exists {
+		keepSourceMesh = cur.KeepSourceMesh || ExtractKeepSourceMesh(cur.CustomOptions)
+	}
+	m.mu.RUnlock()
+
+	if cres, cerr := CleanupIntermediateArtifacts(taskDir, CleanupOptions{KeepSourceMesh: keepSourceMesh}); cerr != nil {
 		writeLog(fmt.Sprintf("[AeroMesh][WARN] 自动清理中间缓存部分失败：%v", cerr))
 	} else if len(cres.RemovedEntries) > 0 {
 		writeLog(fmt.Sprintf("[AeroMesh] 已自动清理 %d 项中间缓存，释放 %s 磁盘空间", len(cres.RemovedEntries), formatBytesGB(cres.ReclaimedBytes)))
+	}
+	if keepSourceMesh {
+		writeLog("[AeroMesh] 已按任务配置保留源网格目录（odm_texturing），支持后续导出真裁剪 3D Tiles")
 	}
 
 	m.mu.Lock()

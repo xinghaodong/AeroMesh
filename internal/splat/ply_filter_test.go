@@ -116,3 +116,125 @@ func TestComputeReconstructionBoundsIgnoresExtremeOutliers(t *testing.T) {
 		t.Fatalf("expected tight Z clip box, got [%.1f, %.1f]", opts.ClipBox.Min[2], opts.ClipBox.Max[2])
 	}
 }
+
+func TestResolveSplatClipOptionsTightPreset(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "scene.ply")
+
+	verts := make([]testSplatVert, 0, 500)
+	// 300 个实体核心点（alpha >= 0.5, scale ≈ 0.08m）分布在 [-10,10] x [-12,12] x [272,280]
+	for i := 0; i < 300; i++ {
+		f := float64(i) / 299.0
+		verts = append(verts, testSplatVert{
+			x:       float32(-10.0 + 20.0*f),
+			y:       float32(-12.0 + 24.0*f),
+			z:       float32(272.0 + 8.0*f),
+			opacity: 1.0, // sigmoid(1.0) ≈ 0.73 >= 0.5
+			s0:      -2.5, s1: -2.5, s2: -3.0,
+		})
+	}
+	// 60 个外圈天空半透明糊片（在 standard box 内，但 alpha=0.12 且在实体核心外）
+	for i := 0; i < 60; i++ {
+		verts = append(verts, testSplatVert{
+			x:       float32(45.0 + float64(i)*0.2),
+			y:       float32(-40.0),
+			z:       float32(292.0),
+			opacity: -2.0, // sigmoid(-2.0) ≈ 0.12 < 0.20
+			s0:      0.5, s1: 0.5, s2: 0.5,
+		})
+	}
+	// 10 个核心内巨型雾块（exp(1.0) ≈ 2.72m）
+	for i := 0; i < 10; i++ {
+		verts = append(verts, testSplatVert{
+			x:       0, y: 0, z: 278,
+			opacity: 0.8,
+			s0:      1.0, s1: 0.5, s2: 0.0,
+		})
+	}
+	writeTestGaussianPLY(t, src, verts)
+
+	scene := BBox3D{
+		Min: [3]float64{-50, -50, 270},
+		Max: [3]float64{60, 50, 295},
+	}
+
+	stdOpts, stdNote, err := ResolveSplatClipOptions(src, scene, "")
+	if err != nil {
+		t.Fatalf("standard preset failed: %v", err)
+	}
+	if stdNote != FilterPresetStandard || stdOpts.MinOpacity != 0.05 {
+		t.Fatalf("unexpected standard preset: note=%q opts=%+v", stdNote, stdOpts)
+	}
+
+	tightOpts, tightNote, err := ResolveSplatClipOptions(src, scene, FilterPresetTight)
+	if err != nil {
+		t.Fatalf("tight preset failed: %v", err)
+	}
+	if tightOpts.MinOpacity != 0.20 {
+		t.Fatalf("expected tight MinOpacity=0.20, got %.2f (%s)", tightOpts.MinOpacity, tightNote)
+	}
+	if tightOpts.MaxScale < 0.35 || tightOpts.MaxScale > 0.80 {
+		t.Fatalf("expected adaptive tight MaxScale in [0.35,0.80], got %.2f (%s)", tightOpts.MaxScale, tightNote)
+	}
+	if tightOpts.ClipBox.Max[0] > 15.0 || tightOpts.ClipBox.Min[0] < -15.0 || tightOpts.ClipBox.Max[2] > 283.0 {
+		t.Fatalf("expected tight clipBox around core, got %+v (%s)", tightOpts.ClipBox, tightNote)
+	}
+
+	dst := filepath.Join(dir, "tight.ply")
+	fstats, err := FilterPLYOutliers(src, dst, tightOpts)
+	if err != nil {
+		t.Fatalf("FilterPLYOutliers(tight) failed: %v", err)
+	}
+	if fstats.Kept != 300 || fstats.DroppedOutside != 60 || fstats.DroppedScale != 10 {
+		t.Fatalf("unexpected tight filter stats: %+v", fstats)
+	}
+}
+
+func TestFilterPLYOutliersMultiPolygonKeepAndCut(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "raw.ply")
+	dst := filepath.Join(dir, "cropped.ply")
+
+	verts := []testSplatVert{
+		// 框内保留点
+		{x: 0, y: 0, z: 10, opacity: 2.0, s0: -2, s1: -2, s2: -2},
+		// 框内但落在挖洞矩形 [4,8]x[4,8] 中
+		{x: 6, y: 6, z: 10, opacity: 2.0, s0: -2, s1: -2, s2: -2},
+		// 框外点
+		{x: 25, y: 0, z: 10, opacity: 2.0, s0: -2, s1: -2, s2: -2},
+		// 框内但超出高度上限
+		{x: -2, y: -2, z: 50, opacity: 2.0, s0: -2, s1: -2, s2: -2},
+	}
+	writeTestGaussianPLY(t, src, verts)
+
+	zRange := [2]float64{0, 20}
+	opts := PLYFilterOptions{
+		MultiPolygon: &MultiPolygonClip{
+			ZRange: &zRange,
+			Regions: []PolygonClipRegion{
+				{Mode: "keep_inside", ENUPoly: [][2]float64{{-10, -10}, {10, -10}, {10, 10}, {-10, 10}}},
+				{Mode: "cut_inside", ENUPoly: [][2]float64{{4, 4}, {8, 4}, {8, 8}, {4, 8}}},
+			},
+		},
+	}
+	stats, err := FilterPLYOutliers(src, dst, opts)
+	if err != nil {
+		t.Fatalf("FilterPLYOutliers(MultiPolygon) failed: %v", err)
+	}
+	if stats.Kept != 1 || stats.DroppedOutside != 3 {
+		t.Fatalf("expected kept=1 droppedOutside=3, got %+v", stats)
+	}
+}
+
+func TestWGS84ToENUOriginZero(t *testing.T) {
+	origin := ReferenceLLA{Latitude: 45.035193, Longitude: -93.415681, Altitude: 0}
+	enu := WGS84ToENU(origin, origin)
+	if math.Abs(enu[0]) > 1e-9 || math.Abs(enu[1]) > 1e-9 || math.Abs(enu[2]) > 1e-9 {
+		t.Fatalf("expected zero ENU offset at origin, got %+v", enu)
+	}
+	eastTarget := ReferenceLLA{Latitude: origin.Latitude, Longitude: origin.Longitude + 0.001, Altitude: 5}
+	enu2 := WGS84ToENU(origin, eastTarget)
+	if enu2[0] <= 70 || enu2[0] >= 85 || math.Abs(enu2[1]) > 1.0 || math.Abs(enu2[2]-5.0) > 1.0 {
+		t.Fatalf("unexpected ENU east offset: %+v", enu2)
+	}
+}

@@ -82,6 +82,15 @@ export function CancelTask(taskID) {
 }
 
 /**
+ * CancelTaskCropExport 取消正在进行的真裁剪导出并清理临时目录。
+ * @param {string} taskID
+ * @returns {$CancellablePromise<void>}
+ */
+export function CancelTaskCropExport(taskID) {
+    return $Call.ByID(342962874, taskID);
+}
+
+/**
  * CancelTaskSplat 取消正在运行的高斯泼溅生成任务。
  * @param {string} taskID
  * @returns {$CancellablePromise<void>}
@@ -180,13 +189,27 @@ export function EstimateTask(photoCount, preset, customOptions) {
 }
 
 /**
+ * ExportTaskCropped 在独立同级目录生成真裁剪副本（原子写，原任务目录只读不改，失败/取消不留半成品）。
+ * selectedKeys 指定要导出的产物 key 列表（如 ["mesh","dom"]）；为空时返回错误防止误跑全包。
+ * @param {string} taskID
+ * @param {string} outName
+ * @param {string[]} selectedKeys
+ * @returns {$CancellablePromise<$models.CropExportResult>}
+ */
+export function ExportTaskCropped(taskID, outName, selectedKeys) {
+    return $Call.ByID(3195708269, taskID, outName, selectedKeys).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType5($result);
+    }));
+}
+
+/**
  * FetchEngineManifest retrieves and validates a remote engine-manifest.json.
  * @param {string} manifestURL
  * @returns {$CancellablePromise<updater$0.EngineManifest>}
  */
 export function FetchEngineManifest(manifestURL) {
     return $Call.ByID(805821108, manifestURL).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType6($result);
     }));
 }
 
@@ -197,7 +220,7 @@ export function FetchEngineManifest(manifestURL) {
  */
 export function FetchSplatManifest(manifestURL) {
     return $Call.ByID(2199341296, manifestURL).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType7($result);
     }));
 }
 
@@ -237,7 +260,7 @@ export function GetEngineVersions() {
  */
 export function GetOptionsCatalog() {
     return $Call.ByID(2571779590).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType8($result);
     }));
 }
 
@@ -247,7 +270,7 @@ export function GetOptionsCatalog() {
  */
 export function GetOverview() {
     return $Call.ByID(3630548360).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType9($result);
     }));
 }
 
@@ -257,7 +280,7 @@ export function GetOverview() {
  */
 export function GetSplatToolchainStatus() {
     return $Call.ByID(1750063270).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType9($result);
+        return $$createType10($result);
     }));
 }
 
@@ -268,7 +291,7 @@ export function GetSplatToolchainStatus() {
  */
 export function GetTaskLogs(taskID) {
     return $Call.ByID(3316401101, taskID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType11($result);
     }));
 }
 
@@ -279,7 +302,7 @@ export function GetTaskLogs(taskID) {
  */
 export function ImportLocalEngineZip(zipPath) {
     return $Call.ByID(4133003504, zipPath).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType11($result);
+        return $$createType12($result);
     }));
 }
 
@@ -307,7 +330,7 @@ export function InstallVCRedist(installerPath) {
  */
 export function ListTasks() {
     return $Call.ByID(3109076673).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType12($result);
+        return $$createType13($result);
     }));
 }
 
@@ -321,12 +344,56 @@ export function OpenFolder(dir) {
 }
 
 /**
+ * OpenRawDirPreview 以纯原始模式（&raw=1，不加载/不叠加 clip.json）预览 dataDir 下的导出副本目录（如 -cropped）。
+ * @param {string} dirPath
+ * @returns {$CancellablePromise<string>}
+ */
+export function OpenRawDirPreview(dirPath) {
+    return $Call.ByID(3546879960, dirPath);
+}
+
+/**
  * OpenTaskPreview launches the external browser pointing to the local tokenized 127.0.0.1 viewer URL.
  * @param {string} taskID
  * @returns {$CancellablePromise<string>}
  */
 export function OpenTaskPreview(taskID) {
     return $Call.ByID(264706212, taskID);
+}
+
+/**
+ * ParseBoundaryText 解析并校验粘贴的 GeoJSON 或 KML 文本。
+ * @param {string} raw
+ * @returns {$CancellablePromise<$models.BoundaryParseResult>}
+ */
+export function ParseBoundaryText(raw) {
+    return $Call.ByID(1889094689, raw).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
+    }));
+}
+
+/**
+ * PreviewTaskCropExport 生成导出裁剪副本前的预估与能力说明（不写入任何文件）。
+ * 未检测到 clip.json 时返回 HasClip=false 与 DisabledReason（不抛 error，避免 Wails 控制台刷红）。
+ * @param {string} taskID
+ * @param {string} outName
+ * @returns {$CancellablePromise<$models.CropExportPlan>}
+ */
+export function PreviewTaskCropExport(taskID, outName) {
+    return $Call.ByID(3408129406, taskID, outName).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType15($result);
+    }));
+}
+
+/**
+ * ReadTaskBoundary 读取任务目录下的 boundary.geojson 并返回校验摘要；不存在时返回零值与 nil error。
+ * @param {string} taskDir
+ * @returns {$CancellablePromise<$models.BoundaryParseResult>}
+ */
+export function ReadTaskBoundary(taskDir) {
+    return $Call.ByID(3907411210, taskDir).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
+    }));
 }
 
 /**
@@ -351,7 +418,28 @@ export function RemoveTask(taskID, deleteFiles) {
  */
 export function SaveSettings(enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove) {
     return $Call.ByID(1949631069, enginesDir, workDir, parallelQueue, maxConcurrency, preventSleep, deleteOutputOnRemove).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType9($result);
+    }));
+}
+
+/**
+ * SaveTaskBoundary 校验并将边界规范化写入 <taskDir>/boundary.geojson。
+ * @param {string} taskDir
+ * @param {string} geojson
+ * @returns {$CancellablePromise<void>}
+ */
+export function SaveTaskBoundary(taskDir, geojson) {
+    return $Call.ByID(2451209287, taskDir, geojson);
+}
+
+/**
+ * SelectAndParseBoundaryFile 弹出系统文件选择框选择 .geojson / .json / .kml 并解析校验。
+ * 用户取消选择时返回零值 BoundaryParseResult 与 nil error。
+ * @returns {$CancellablePromise<$models.BoundaryParseResult>}
+ */
+export function SelectAndParseBoundaryFile() {
+    return $Call.ByID(1367359285).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
     }));
 }
 
@@ -372,7 +460,7 @@ export function StartAppSelfUpdate(manifestURL) {
  */
 export function StartEngine() {
     return $Call.ByID(2191237769).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType13($result);
+        return $$createType16($result);
     }));
 }
 
@@ -400,7 +488,7 @@ export function StartSplatPackOnlineInstall(manifestURL) {
  */
 export function StopEngine() {
     return $Call.ByID(2525334883).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType13($result);
+        return $$createType16($result);
     }));
 }
 
@@ -411,7 +499,18 @@ export function StopEngine() {
  */
 export function SwitchEngineVersion(version) {
     return $Call.ByID(1604649801, version).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType9($result);
+    }));
+}
+
+/**
+ * ValidateBoundaryFilePath 读取并校验本地边界文件路径（支持 .geojson / .json / .kml）。
+ * @param {string} path
+ * @returns {$CancellablePromise<$models.BoundaryParseResult>}
+ */
+export function ValidateBoundaryFilePath(path) {
+    return $Call.ByID(1841547812, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
     }));
 }
 
@@ -421,12 +520,15 @@ const $$createType1 = engine$0.InstalledVersion.createFrom;
 const $$createType2 = $Create.Array($$createType1);
 const $$createType3 = tasks$0.TaskRecord.createFrom;
 const $$createType4 = estimator$0.TaskEstimate.createFrom;
-const $$createType5 = updater$0.EngineManifest.createFrom;
-const $$createType6 = updater$0.SplatManifest.createFrom;
-const $$createType7 = tasks$0.OptionsCatalogResponse.createFrom;
-const $$createType8 = $models.AppOverview.createFrom;
-const $$createType9 = $models.SplatToolchainStatus.createFrom;
-const $$createType10 = $Create.Array($Create.Any);
-const $$createType11 = updater$0.InstallResult.createFrom;
-const $$createType12 = $Create.Array($$createType3);
-const $$createType13 = engine$0.Status.createFrom;
+const $$createType5 = $models.CropExportResult.createFrom;
+const $$createType6 = updater$0.EngineManifest.createFrom;
+const $$createType7 = updater$0.SplatManifest.createFrom;
+const $$createType8 = tasks$0.OptionsCatalogResponse.createFrom;
+const $$createType9 = $models.AppOverview.createFrom;
+const $$createType10 = $models.SplatToolchainStatus.createFrom;
+const $$createType11 = $Create.Array($Create.Any);
+const $$createType12 = updater$0.InstallResult.createFrom;
+const $$createType13 = $Create.Array($$createType3);
+const $$createType14 = $models.BoundaryParseResult.createFrom;
+const $$createType15 = $models.CropExportPlan.createFrom;
+const $$createType16 = engine$0.Status.createFrom;

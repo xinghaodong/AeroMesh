@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CloseCircleOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5'
 import { useAppStore } from '../stores/appStore'
 
@@ -16,6 +16,13 @@ const store = useAppStore()
 const searchQuery = ref('')
 const modifiedOnly = ref(false)
 const expandedGroups = ref(['perf_misc', 'mesh_texture'])
+
+const boundaryDraft = ref('')
+const boundaryError = ref('')
+const boundaryInfo = ref(null)
+const boundaryValidating = ref(false)
+let boundaryValidateTimer = null
+let boundaryValidateSeq = 0
 
 const catalog = computed(() => store.optionsCatalog)
 const optionsList = computed(() => catalog.value?.options || [])
@@ -79,6 +86,106 @@ watch(searchQuery, (q) => {
   if (q.trim() !== '') {
     expandedGroups.value = visibleGroups.value.map((g) => g.key)
   }
+})
+
+watch(
+  () => props.overrides?.boundary,
+  (val) => {
+    const incoming = val === null || val === undefined ? '' : String(val)
+    if (incoming === boundaryDraft.value) return
+    boundaryDraft.value = incoming
+    boundaryError.value = ''
+    if (!incoming.trim()) {
+      boundaryInfo.value = null
+      return
+    }
+    if (boundaryInfo.value?.normalizedGeoJson !== incoming) {
+      validateBoundaryDraft(incoming, false)
+    }
+  },
+  { immediate: true }
+)
+
+function onBoundaryDraftInput(val) {
+  const next = val === null || val === undefined ? '' : String(val)
+  boundaryDraft.value = next
+  clearTimeout(boundaryValidateTimer)
+  if (!next.trim()) {
+    boundaryValidateSeq++
+    boundaryError.value = ''
+    boundaryInfo.value = null
+    setOptionValue('boundary', '')
+    return
+  }
+  boundaryValidateTimer = setTimeout(() => {
+    validateBoundaryDraft(next, true)
+  }, 350)
+}
+
+async function validateBoundaryDraft(raw, commitOnValid) {
+  const text = (raw ?? boundaryDraft.value).trim()
+  if (!text) {
+    boundaryValidateSeq++
+    boundaryError.value = ''
+    boundaryInfo.value = null
+    if (commitOnValid) setOptionValue('boundary', '')
+    return
+  }
+  const reqId = ++boundaryValidateSeq
+  boundaryValidating.value = true
+  try {
+    const res = await store.parseBoundaryText(text)
+    if (reqId !== boundaryValidateSeq) return
+    boundaryError.value = ''
+    boundaryInfo.value = res
+    if (commitOnValid) {
+      boundaryDraft.value = res.normalizedGeoJson
+      setOptionValue('boundary', res.normalizedGeoJson)
+    }
+  } catch (err) {
+    if (reqId !== boundaryValidateSeq) return
+    boundaryInfo.value = null
+    boundaryError.value = err?.message || String(err)
+  } finally {
+    if (reqId === boundaryValidateSeq) boundaryValidating.value = false
+  }
+}
+
+async function importBoundaryInAdvanced() {
+  boundaryError.value = ''
+  boundaryValidating.value = true
+  try {
+    const res = await store.selectAndParseBoundaryFile()
+    if (!res?.normalizedGeoJson) return
+    boundaryInfo.value = res
+    boundaryDraft.value = res.normalizedGeoJson
+    setOptionValue('boundary', res.normalizedGeoJson)
+  } catch (err) {
+    boundaryError.value = err?.message || String(err)
+  } finally {
+    boundaryValidating.value = false
+  }
+}
+
+function clearBoundaryDraft() {
+  clearTimeout(boundaryValidateTimer)
+  boundaryValidateSeq++
+  boundaryDraft.value = ''
+  boundaryError.value = ''
+  boundaryInfo.value = null
+  setOptionValue('boundary', '')
+}
+
+function formatBoundaryArea(info) {
+  if (!info) return ''
+  const sqm = Number(info.areaSqM) || 0
+  const mu = Number(info.areaMu) || 0
+  const sqmText = sqm >= 10000 ? Math.round(sqm).toLocaleString('zh-CN') : sqm.toFixed(1)
+  return `${info.vertexCount} 顶点 · ${sqmText} m²（${mu.toFixed(2)} 亩）`
+}
+
+onBeforeUnmount(() => {
+  clearTimeout(boundaryValidateTimer)
 })
 
 function groupRenderKey(g) {
@@ -156,6 +263,10 @@ function dynamicWarning(item) {
 }
 
 function resetOption(name) {
+  if (name === 'boundary') {
+    clearBoundaryDraft()
+    return
+  }
   if (!isModified(name)) return
   const next = { ...(props.overrides || {}) }
   delete next[name]
@@ -163,6 +274,11 @@ function resetOption(name) {
 }
 
 function resetAll() {
+  clearTimeout(boundaryValidateTimer)
+  boundaryValidateSeq++
+  boundaryDraft.value = ''
+  boundaryError.value = ''
+  boundaryInfo.value = null
   emit('update:overrides', {})
 }
 
@@ -248,6 +364,34 @@ function boolValue(item) {
                     <span v-if="rangeHint(item)" class="am-mono am-opt-range"> · 范围 {{ rangeHint(item) }}</span>
                   </div>
                   <div v-if="dynamicWarning(item)" class="am-opt-warn">{{ dynamicWarning(item) }}</div>
+                  <div v-if="item.name === 'boundary'" class="am-opt-boundary-meta">
+                    <div class="am-row-compact" style="flex-wrap: wrap; gap: 6px; margin-top: 6px">
+                      <button type="button" class="am-pill-btn" :disabled="boundaryValidating" @click="importBoundaryInAdvanced">
+                        导入边界文件
+                      </button>
+                      <button
+                        type="button"
+                        class="am-pill-btn"
+                        :disabled="!boundaryDraft.trim() || boundaryValidating"
+                        @click="validateBoundaryDraft(boundaryDraft, true)"
+                      >
+                        {{ boundaryValidating ? '校验中...' : '校验并规范化' }}
+                      </button>
+                      <button
+                        v-if="boundaryDraft.trim()"
+                        type="button"
+                        class="am-pill-btn danger"
+                        @click="clearBoundaryDraft"
+                      >
+                        清除
+                      </button>
+                    </div>
+                    <div v-if="boundaryError" class="am-opt-boundary-err">{{ boundaryError }}</div>
+                    <div v-else-if="boundaryInfo?.info" class="am-opt-boundary-ok">
+                      校验通过：{{ formatBoundaryArea(boundaryInfo.info) }}
+                      <span v-if="boundaryInfo.info.hasInnerRings"> · 含内洞（引擎仅取外环）</span>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="am-opt-control">
@@ -291,11 +435,13 @@ function boolValue(item) {
                     v-else-if="item.name === 'boundary'"
                     size="small"
                     type="textarea"
-                    :autosize="{ minRows: 2, maxRows: 4 }"
+                    :autosize="{ minRows: 3, maxRows: 6 }"
                     class="am-opt-widget wide"
-                    placeholder='{"type":"Polygon",...}'
-                    :value="stringValue(item)"
-                    @update:value="(v) => setOptionValue(item.name, v)"
+                    :status="boundaryError ? 'error' : undefined"
+                    placeholder='粘贴 GeoJSON (Polygon/Feature/FeatureCollection) 或 KML 文本...'
+                    :value="boundaryDraft"
+                    @update:value="onBoundaryDraftInput"
+                    @blur="() => boundaryDraft.trim() && validateBoundaryDraft(boundaryDraft, true)"
                   />
                   <n-input
                     v-else
@@ -321,3 +467,18 @@ function boolValue(item) {
     </n-drawer-content>
   </n-drawer>
 </template>
+
+<style scoped>
+.am-opt-boundary-err {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--am-red);
+  line-height: 1.45;
+}
+.am-opt-boundary-ok {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--am-green);
+  line-height: 1.45;
+}
+</style>

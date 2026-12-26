@@ -4,6 +4,7 @@
 package viewer
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -129,5 +130,174 @@ func TestViewerTokenAndTraversalProtection(t *testing.T) {
 	_ = respTrav.Body.Close()
 	if respTrav.StatusCode != http.StatusForbidden && respTrav.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected traversal rejection, got %d", respTrav.StatusCode)
+	}
+}
+
+func TestViewerClipAPI(t *testing.T) {
+	tmp := t.TempDir()
+	tilesDir := filepath.Join(tmp, "task-clip", "3d_tiles", "model")
+	if err := os.MkdirAll(tilesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origTileset := []byte(`{"asset":{"version":"1.1"},"unchanged":true}`)
+	tilesetPath := filepath.Join(tilesDir, "tileset.json")
+	if err := os.WriteFile(tilesetPath, origTileset, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(tmp, "", nil)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer srv.Stop()
+
+	clipURL := srv.addr + "/" + srv.token + "/api/clip?uuid=task-clip"
+
+	// 1. 无 token 返回 403
+	noTokResp, err := http.Get(srv.addr + "/wrong/api/clip?uuid=task-clip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = noTokResp.Body.Close()
+	if noTokResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad token, got %d", noTokResp.StatusCode)
+	}
+
+	// 2. 初始 GET 不存在
+	respGet0, err := http.Get(clipURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var get0 map[string]any
+	_ = json.NewDecoder(respGet0.Body).Decode(&get0)
+	_ = respGet0.Body.Close()
+	if respGet0.StatusCode != http.StatusOK || get0["exists"] != false || get0["clip"] != nil {
+		t.Fatalf("unexpected initial GET /api/clip: status=%d body=%+v", respGet0.StatusCode, get0)
+	}
+
+	// 3. 非法 JSON 与非对象被拒绝
+	for _, bad := range []string{"", "{bad", `["arr"]`, `null`} {
+		r, err := http.Post(clipURL, "application/json", strings.NewReader(bad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for body %q, got %d", bad, r.StatusCode)
+		}
+	}
+
+	// 4. 超过 512 KB 返回 413
+	huge := `{"pad":"` + strings.Repeat("a", maxClipJSONBytes+10) + `"}`
+	respHuge, err := http.Post(clipURL, "application/json", strings.NewReader(huge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respHuge.Body.Close()
+	if respHuge.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized clip, got %d", respHuge.StatusCode)
+	}
+
+	// 5. 不支持的方法返回 405
+	reqPut, _ := http.NewRequest(http.MethodPut, clipURL, strings.NewReader(`{}`))
+	respPut, err := http.DefaultClient.Do(reqPut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respPut.Body.Close()
+	if respPut.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for PUT, got %d", respPut.StatusCode)
+	}
+
+	// 6. 目录穿越与不存在任务拦截
+	respBadUUID, err := http.Get(srv.addr + "/" + srv.token + "/api/clip?uuid=../outside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBadUUID.Body.Close()
+	if respBadUUID.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal uuid, got %d", respBadUUID.StatusCode)
+	}
+
+	respMissing, err := http.Get(srv.addr + "/" + srv.token + "/api/clip?uuid=no-such-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respMissing.Body.Close()
+	if respMissing.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing task, got %d", respMissing.StatusCode)
+	}
+
+	// 7. POST 保存合法 JSON 并通过 GET 读回
+	payload := `{"version":1,"regions":[{"id":"r1","mode":"keep_inside"}]}`
+	respPost, err := http.Post(clipURL, "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var postRes map[string]any
+	_ = json.NewDecoder(respPost.Body).Decode(&postRes)
+	_ = respPost.Body.Close()
+	if respPost.StatusCode != http.StatusOK || postRes["ok"] != true || postRes["exists"] != true {
+		t.Fatalf("unexpected POST /api/clip: status=%d body=%+v", respPost.StatusCode, postRes)
+	}
+
+	respGet1, err := http.Get(clipURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var get1 struct {
+		Exists bool           `json:"exists"`
+		Clip   map[string]any `json:"clip"`
+	}
+	_ = json.NewDecoder(respGet1.Body).Decode(&get1)
+	_ = respGet1.Body.Close()
+	if respGet1.StatusCode != http.StatusOK || !get1.Exists || get1.Clip["version"] != float64(1) {
+		t.Fatalf("unexpected GET after POST: status=%d body=%+v", respGet1.StatusCode, get1)
+	}
+
+	// /api/meta 中 hasClip 应为 true
+	respMeta, err := http.Get(srv.addr + "/" + srv.token + "/api/meta?uuid=task-clip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	_ = json.NewDecoder(respMeta.Body).Decode(&meta)
+	_ = respMeta.Body.Close()
+	if meta["hasClip"] != true {
+		t.Fatalf("expected hasClip=true, got %+v", meta["hasClip"])
+	}
+
+	// 8. DELETE 删除及幂等 DELETE
+	reqDel, _ := http.NewRequest(http.MethodDelete, clipURL, nil)
+	respDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delRes map[string]any
+	_ = json.NewDecoder(respDel.Body).Decode(&delRes)
+	_ = respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK || delRes["ok"] != true || delRes["deleted"] != true {
+		t.Fatalf("unexpected DELETE /api/clip: status=%d body=%+v", respDel.StatusCode, delRes)
+	}
+
+	reqDel2, _ := http.NewRequest(http.MethodDelete, clipURL, nil)
+	respDel2, err := http.DefaultClient.Do(reqDel2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delRes2 map[string]any
+	_ = json.NewDecoder(respDel2.Body).Decode(&delRes2)
+	_ = respDel2.Body.Close()
+	if respDel2.StatusCode != http.StatusOK || delRes2["ok"] != true || delRes2["deleted"] != false {
+		t.Fatalf("unexpected idempotent DELETE /api/clip: status=%d body=%+v", respDel2.StatusCode, delRes2)
+	}
+
+	// 9. 确认原成果文件一字节未改
+	afterTileset, err := os.ReadFile(tilesetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origTileset, afterTileset) {
+		t.Fatalf("original tileset.json was modified!")
 	}
 }

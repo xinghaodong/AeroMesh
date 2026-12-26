@@ -191,3 +191,35 @@ func TestManagerReloadResetsStaleTransientFlags(t *testing.T) {
 		t.Fatalf("expected SplatError to describe restart interruption, got %+v", rec)
 	}
 }
+
+func TestAppendTaskLogPersistsAcrossRestart(t *testing.T) {
+	workDir := t.TempDir()
+	outDir := filepath.Join(workDir, "data", "uuid-log")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "task_output.txt"), []byte("[AeroMesh] 三维重建已完成\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seed := []TaskRecord{{
+		ID:        "job-log",
+		NodeUUID:  "uuid-log",
+		Name:      "日志持久化",
+		Status:    StateCompleted,
+		OutputDir: outDir,
+	}}
+	raw, _ := json.Marshal(seed)
+	if err := os.WriteFile(filepath.Join(workDir, "tasks.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(workDir, &spySink{})
+	mgr.AppendTaskLog("job-log", "[AeroMesh] 真裁剪副本导出完成：ok")
+
+	// Simulate restart: new Manager starts with empty in-memory logs
+	mgr2 := NewManager(workDir, &spySink{})
+	logs := mgr2.Logs("job-log")
+	if len(logs) != 2 || logs[1] != "[AeroMesh] 真裁剪副本导出完成：ok" {
+		t.Fatalf("expected persisted crop log after restart, got %+v", logs)
+	}
+}

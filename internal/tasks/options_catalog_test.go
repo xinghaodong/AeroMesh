@@ -68,20 +68,31 @@ func TestValidateAndMergeOptions(t *testing.T) {
 	if _, _, err := ValidateAndMergeOptions("standard", 8, map[string]any{"boundary": "not-json"}, schema); err == nil {
 		t.Fatal("expected error for invalid GeoJSON boundary")
 	}
+	if _, _, err := ValidateAndMergeOptions("standard", 8, map[string]any{"boundary": `{"type":"Polygon","coordinates":[]}`}, schema); err == nil {
+		t.Fatal("expected error for empty Polygon boundary")
+	}
+	if _, _, err := ValidateAndMergeOptions("standard", 8, map[string]any{"boundary": `{"type":"Polygon","coordinates":[[[512345,2543210],[512445,2543210],[512445,2543310],[512345,2543210]]]}`}, schema); err == nil {
+		t.Fatal("expected error for projected coordinate boundary")
+	}
 
+	validBoundary := `{"type":"Polygon","coordinates":[[[113.0,23.0],[113.001,23.0],[113.001,23.001],[113.0,23.001],[113.0,23.0]]]}`
 	// Valid override merges onto split preset while keeping max-concurrency authoritative.
 	merged, clean, err := ValidateAndMergeOptions("split", 12, map[string]any{
 		"split":        300,
 		"pc-quality":   "medium",
 		"skip-report":  true,
 		"mesh-size":    "250000",
-		"boundary":     `{"type":"Polygon","coordinates":[]}`,
+		"boundary":     validBoundary,
 	}, schema)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if clean["split"] != 300 || clean["mesh-size"] != 250000 || clean["skip-report"] != true {
 		t.Fatalf("unexpected normalized overrides: %+v", clean)
+	}
+	bNorm, ok := clean["boundary"].(string)
+	if !ok || bNorm == "" {
+		t.Fatalf("expected normalized boundary string, got %#v", clean["boundary"])
 	}
 	got := map[string]any{}
 	for _, o := range merged {
@@ -155,6 +166,34 @@ func TestManagerEnqueueWithOptionsSendsOverrides(t *testing.T) {
 	}
 	if got["split"] != float64(180) || got["split-overlap"] != float64(120) || got["max-concurrency"] != float64(10) {
 		t.Fatalf("unexpected submitted options: %+v", got)
+	}
+}
+
+func TestKeepSourceMeshOptionExcludedFromODX(t *testing.T) {
+	schema := EnrichOptions(FallbackRawOptions())
+	merged, clean, err := ValidateAndMergeOptions("standard", 8, map[string]any{
+		KeepSourceMeshOptionKey: true,
+	}, schema)
+	if err != nil {
+		t.Fatalf("ValidateAndMergeOptions failed: %v", err)
+	}
+	if !ExtractKeepSourceMesh(clean) {
+		t.Fatalf("expected KeepSourceMesh true in clean options, got %+v", clean)
+	}
+	for _, opt := range merged {
+		if opt.Name == KeepSourceMeshOptionKey {
+			t.Fatalf("host-only flag %q must not be forwarded to ODX", KeepSourceMeshOptionKey)
+		}
+	}
+	// false should not pollute clean map
+	_, cleanFalse, err := ValidateAndMergeOptions("standard", 8, map[string]any{
+		KeepSourceMeshOptionKey: false,
+	}, schema)
+	if err != nil {
+		t.Fatalf("unexpected error for false: %v", err)
+	}
+	if ExtractKeepSourceMesh(cleanFalse) {
+		t.Fatalf("expected false, got %+v", cleanFalse)
 	}
 }
 

@@ -54,8 +54,12 @@ const showAdvanced = ref(false)
 const focusOption = ref('')
 const estimate = ref(null)
 const splitManuallyEdited = ref(false)
+const boundaryMeta = ref(null)
+const boundaryError = ref('')
+const boundaryLoading = ref(false)
 let estimateTimer = null
 let estimateSeq = 0
+let boundarySyncSeq = 0
 
 // Sliding capsule drag state
 const trackRef = ref(null)
@@ -127,21 +131,174 @@ const opensfmOnlyEnabled = computed({
   }
 })
 
+const KEEP_SOURCE_MESH_KEY = 'aeromesh-keep-source-mesh'
+const keepSourceMeshEnabled = computed({
+  get: () => Boolean(customOptions.value?.[KEEP_SOURCE_MESH_KEY]),
+  set: (val) => {
+    const next = { ...(customOptions.value || {}) }
+    if (val) next[KEEP_SOURCE_MESH_KEY] = true
+    else delete next[KEEP_SOURCE_MESH_KEY]
+    customOptions.value = next
+  }
+})
+
 const overrideCount = computed(() => Object.keys(customOptions.value || {}).length)
+
+const optionSpecMap = computed(() => {
+  const map = Object.create(null)
+  for (const item of store.optionsCatalog?.options || []) {
+    map[item.name] = item
+  }
+  return map
+})
+
+function effectiveCatalogVal(name, fallback) {
+  if (Object.prototype.hasOwnProperty.call(customOptions.value || {}, name)) {
+    return customOptions.value[name]
+  }
+  if (Object.prototype.hasOwnProperty.call(activeBase.value || {}, name)) {
+    return activeBase.value[name]
+  }
+  if (optionSpecMap.value[name] && optionSpecMap.value[name].defaultValue !== undefined) {
+    return optionSpecMap.value[name].defaultValue
+  }
+  return fallback
+}
+
+const boundaryRawValue = computed(() => {
+  const raw = customOptions.value?.boundary
+  return raw === null || raw === undefined ? '' : String(raw).trim()
+})
+
+const hasBoundary = computed(() => boundaryRawValue.value.length > 0)
+
+const effectiveCropValue = computed(() => {
+  const n = Number(effectiveCatalogVal('crop', 3))
+  return Number.isFinite(n) ? n : 3
+})
+
+const effectiveAutoBoundary = computed(() => {
+  const v = effectiveCatalogVal('auto-boundary', false)
+  return v === true || v === 'true'
+})
+
+const hasBoundaryCropConflict = computed(
+  () => hasBoundary.value && (effectiveCropValue.value > 0 || effectiveAutoBoundary.value)
+)
+
+const boundaryConflictReason = computed(() => {
+  const parts = []
+  if (effectiveCropValue.value > 0) {
+    parts.push(`crop = ${effectiveCropValue.value}（预设默认内缩裁剪）`)
+  }
+  if (effectiveAutoBoundary.value) {
+    parts.push('auto-boundary = true（自动边界裁剪）')
+  }
+  return parts.join('，且 ')
+})
+
+function formatAreaSqM(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return n >= 10000 ? Math.round(n).toLocaleString('zh-CN') : n.toFixed(1)
+}
+
+function formatAreaMu(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return n.toFixed(2)
+}
 
 function selectPreset(next) {
   if (preset.value === next) return
-  // Switching quality tier resets quality overrides while keeping an explicit split toggle.
-  const keepSplit = {}
+  // 切换质量档位时重置画质覆盖项，但保留显式分块与已导入的建模范围设置。
+  const kept = {}
   if (splitEnabled.value) {
     for (const k of ['split', 'split-overlap', 'merge']) {
       if (Object.prototype.hasOwnProperty.call(customOptions.value, k)) {
-        keepSplit[k] = customOptions.value[k]
+        kept[k] = customOptions.value[k]
+      }
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(customOptions.value, 'boundary')) {
+    for (const k of ['boundary', 'crop', 'auto-boundary']) {
+      if (Object.prototype.hasOwnProperty.call(customOptions.value, k)) {
+        kept[k] = customOptions.value[k]
       }
     }
   }
   preset.value = next
-  customOptions.value = keepSplit
+  customOptions.value = kept
+}
+
+async function importBoundaryFile() {
+  boundaryError.value = ''
+  boundaryLoading.value = true
+  try {
+    const res = await store.selectAndParseBoundaryFile()
+    if (!res?.normalizedGeoJson) return
+    boundaryMeta.value = res
+    setCustomOption('boundary', res.normalizedGeoJson)
+  } catch (err) {
+    boundaryError.value = err?.message || String(err)
+  } finally {
+    boundaryLoading.value = false
+  }
+}
+
+function clearBoundary() {
+  boundarySyncSeq++
+  boundaryMeta.value = null
+  boundaryError.value = ''
+  const next = { ...(customOptions.value || {}) }
+  delete next.boundary
+  customOptions.value = next
+}
+
+function exportBoundaryGeoJSON() {
+  const text = boundaryMeta.value?.normalizedGeoJson || boundaryRawValue.value
+  if (!text) return
+  const blob = new Blob([text], { type: 'application/geo+json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'boundary.geojson'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
+function resolveBoundaryCropConflict() {
+  const next = { ...(customOptions.value || {}) }
+  next.crop = 0
+  next['auto-boundary'] = false
+  customOptions.value = next
+}
+
+async function syncBoundaryFromCustomOption(raw) {
+  const text = raw === null || raw === undefined ? '' : String(raw).trim()
+  if (!text) {
+    boundarySyncSeq++
+    boundaryMeta.value = null
+    boundaryError.value = ''
+    return
+  }
+  if (boundaryMeta.value?.normalizedGeoJson === text) {
+    boundaryError.value = ''
+    return
+  }
+  const reqId = ++boundarySyncSeq
+  try {
+    const res = await store.parseBoundaryText(text)
+    if (reqId !== boundarySyncSeq) return
+    boundaryMeta.value = res
+    boundaryError.value = ''
+  } catch (err) {
+    if (reqId !== boundarySyncSeq) return
+    boundaryMeta.value = null
+    boundaryError.value = err?.message || String(err)
+  }
 }
 
 function setCustomOption(name, val) {
@@ -289,6 +446,13 @@ watch(
 )
 
 watch(
+  () => customOptions.value?.boundary,
+  (val) => {
+    syncBoundaryFromCustomOption(val)
+  }
+)
+
+watch(
   () => store.droppedFolderEvent,
   (ev) => {
     if (!ev?.dir) return
@@ -314,12 +478,18 @@ watch(
 )
 
 async function submit(keepOpen) {
+  if (boundaryError.value) {
+    store.newTaskError = `建模范围校验未通过：${boundaryError.value}`
+    return
+  }
   const ok = await store.enqueueTask(taskName.value, photoDir.value, preset.value, customOptions.value)
   if (!ok) return
   taskName.value = ''
   photoDir.value = ''
   photoCount.value = 0
   customOptions.value = {}
+  boundaryMeta.value = null
+  boundaryError.value = ''
   splitManuallyEdited.value = false
   estimate.value = null
   if (!keepOpen) {
@@ -487,6 +657,90 @@ onBeforeUnmount(() => {
               恢复推荐 ({{ estimate.recommendedSplit }})
             </button>
           </span>
+        </div>
+      </div>
+
+      <div class="am-group-card am-card-pad" style="margin-top: 12px">
+        <div class="am-between" style="gap: 12px">
+          <div style="min-width: 0">
+            <div class="am-row-title">建模范围（可选）</div>
+            <div class="am-row-desc">
+              {{
+                hasBoundary
+                  ? (boundaryMeta?.sourceName ? `已导入：${boundaryMeta.sourceName}` : '已配置自定义 WGS84 边界多边形')
+                  : '导入 .geojson / .json / .kml 单多边形限定建模与出图范围'
+              }}
+            </div>
+          </div>
+          <div class="am-row-compact" style="flex-shrink: 0">
+            <button type="button" class="am-pill-btn" :disabled="boundaryLoading" @click="importBoundaryFile">
+              {{ boundaryLoading ? '解析中...' : hasBoundary ? '重新导入' : '导入边界文件' }}
+            </button>
+            <button v-if="hasBoundary" type="button" class="am-pill-btn" @click="exportBoundaryGeoJSON">
+              导出
+            </button>
+            <button v-if="hasBoundary" type="button" class="am-pill-btn danger" @click="clearBoundary">
+              清除
+            </button>
+          </div>
+        </div>
+
+        <n-alert v-if="boundaryError" type="error" :bordered="false" style="margin-top: 10px">
+          {{ boundaryError }}
+        </n-alert>
+
+        <div v-if="boundaryMeta?.info" class="am-boundary-summary">
+          <div class="am-boundary-stats">
+            <span>独立顶点：<strong>{{ boundaryMeta.info.vertexCount }}</strong> 个</span>
+            <span>
+              面积：<strong>{{ formatAreaSqM(boundaryMeta.info.areaSqM) }}</strong> m²
+              （约 <strong>{{ formatAreaMu(boundaryMeta.info.areaMu) }}</strong> 亩）
+            </span>
+          </div>
+          <div v-if="boundaryMeta.info.hasInnerRings" class="am-boundary-warn-line">
+            提示：检测到多边形内洞，ODX 引擎仅取外环作为建模范围。
+          </div>
+          <div
+            v-for="(w, idx) in boundaryMeta.info.warnings || []"
+            :key="idx"
+            class="am-boundary-warn-line"
+          >
+            {{ w }}
+          </div>
+          <div class="am-boundary-tip">
+            要求 WGS84 经纬度坐标；建议将范围比目标区域外扩 10~20 米，贴边裁剪易导致边缘模型缺面。
+          </div>
+        </div>
+        <div v-else-if="!hasBoundary && !boundaryError" class="am-boundary-tip">
+          支持单 Polygon 的 GeoJSON 或 KML（WGS84 经纬度）；建议比目标区域外扩 10~20 米，避免贴边缺面。
+        </div>
+
+        <div v-if="hasBoundaryCropConflict" class="am-boundary-conflict">
+          <div class="am-boundary-conflict-text">
+            <strong>检测到裁剪参数冲突：</strong>
+            当前 {{ boundaryConflictReason }}。ODX 仅在 <code>crop = 0</code> 时才使用 <code>--boundary</code> 导出
+            <code>bounds.gpkg</code>；同时启用会导致两个阶段各自裁剪，而非简单叠加。
+          </div>
+          <button
+            type="button"
+            class="am-pill-btn solid-accent"
+            style="flex-shrink: 0"
+            @click="resolveBoundaryCropConflict"
+          >
+            设为 crop=0 且关闭自动边界
+          </button>
+        </div>
+      </div>
+
+      <div class="am-group-card am-card-pad" style="margin-top: 12px">
+        <div class="am-between" style="gap: 12px">
+          <div style="min-width: 0">
+            <div class="am-row-title">保留源网格（用于真裁剪 3D 模型）</div>
+            <div class="am-row-desc">
+              默认关闭以节省约 15%~20% 硬盘；开启后保留 <code>odm_texturing</code>，支持导出第三方软件可用的真裁剪 3D Tiles。
+            </div>
+          </div>
+          <n-switch v-model:value="keepSourceMeshEnabled" style="flex-shrink: 0" />
         </div>
       </div>
 
@@ -695,5 +949,51 @@ onBeforeUnmount(() => {
 }
 .am-split-reset-link:hover {
   text-decoration: underline;
+}
+.am-boundary-summary {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--am-bg-fill);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.am-boundary-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--am-text-primary);
+}
+.am-boundary-warn-line {
+  font-size: 11px;
+  color: var(--am-orange);
+  line-height: 1.45;
+}
+.am-boundary-tip {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--am-text-tertiary);
+  line-height: 1.45;
+}
+.am-boundary-summary .am-boundary-tip {
+  margin-top: 2px;
+}
+.am-boundary-conflict {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 159, 10, 0.13);
+  border: 1px solid rgba(255, 159, 10, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.am-boundary-conflict-text {
+  font-size: 11.5px;
+  color: var(--am-orange);
+  line-height: 1.5;
 }
 </style>

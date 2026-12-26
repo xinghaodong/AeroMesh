@@ -167,14 +167,18 @@ func (a *App) ImportLocalEngineZip(zipPath string) (updater.InstallResult, error
 		a.emitEvent("updater:error", err.Error())
 		return res, err
 	}
+	if !a.hasActiveModelingTasks() {
+		_ = a.backend.Stop()
+		a.ensureEngineReady()
+	}
 	a.emitEvent("updater:done", res)
 	return res, nil
 }
 
-// SwitchEngineVersion switches active.json to another installed version (requires engine stopped).
+// SwitchEngineVersion switches active.json to another installed version and refreshes the direct engine state.
 func (a *App) SwitchEngineVersion(version string) (AppOverview, error) {
-	if st := a.backend.Status(); st.State == engine.StateRunning || st.State == engine.StateStarting {
-		return a.GetOverview(), errors.New("请先停止运行中的引擎再切换版本")
+	if a.hasActiveModelingTasks() {
+		return a.GetOverview(), errors.New("当前有建模任务正在运行，请等待完成后再切换版本")
 	}
 	a.mu.Lock()
 	enginesDir := a.cfg.EnginesDir
@@ -184,6 +188,8 @@ func (a *App) SwitchEngineVersion(version string) (AppOverview, error) {
 		return a.GetOverview(), err
 	}
 	_ = config.EnsureWorkspaceDirs(a.paths)
+	_ = a.backend.Stop()
+	a.ensureEngineReady()
 	return a.GetOverview(), nil
 }
 

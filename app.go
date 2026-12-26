@@ -64,6 +64,7 @@ type App struct {
 	appUpdaterProvider *updater.ManifestProvider
 	terrainCancels     map[string]context.CancelFunc
 	splatCancels       map[string]context.CancelFunc
+	cropExportCancels  map[string]context.CancelFunc
 }
 
 type appTaskSink struct {
@@ -136,8 +137,9 @@ func NewApp(embeddedAssets embed.FS) *App {
 		hw:             config.DetectHardware(),
 		backend:        engine.NewDirectODXBackend(),
 		viewer:         viewer.NewServer(paths.DataDir, cesiumDir, embeddedDist),
-		terrainCancels: make(map[string]context.CancelFunc),
-		splatCancels:   make(map[string]context.CancelFunc),
+		terrainCancels:    make(map[string]context.CancelFunc),
+		splatCancels:      make(map[string]context.CancelFunc),
+		cropExportCancels: make(map[string]context.CancelFunc),
 	}
 	sink := &appTaskSink{
 		app:        a,
@@ -257,7 +259,7 @@ func (a *App) activeWorkSummary() (taskCount, terrainCount int, installing bool)
 		}
 	}
 	a.mu.Lock()
-	terrainCount = len(a.terrainCancels) + len(a.splatCancels)
+	terrainCount = len(a.terrainCancels) + len(a.splatCancels) + len(a.cropExportCancels)
 	installing = a.installCancel != nil || a.splatInstallCancel != nil
 	a.mu.Unlock()
 	return taskCount, terrainCount, installing
@@ -301,7 +303,32 @@ func buildQuitConfirmMessage(taskCount, terrainCount int, installing bool) strin
 func (a *App) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	_ = config.EnsureWorkspaceDirs(a.paths)
 	_ = a.viewer.Start()
+	go a.ensureEngineReady()
 	return nil
+}
+
+func (a *App) hasActiveModelingTasks() bool {
+	for _, rec := range a.tasks.List() {
+		switch rec.Status {
+		case tasks.StateWaiting, tasks.StateUploading, tasks.StateQueued, tasks.StateRunning:
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) ensureEngineReady() {
+	if st := a.backend.Status(); st.State == engine.StateRunning || st.State == engine.StateStarting {
+		return
+	}
+	a.mu.Lock()
+	root := engine.DiscoverEngineRoot(a.cfg.EnginesDir, a.cfg.ActiveEngine)
+	a.mu.Unlock()
+	if root == "" {
+		// 尚未安装引擎包时不报红，保持 stopped 状态由界面引导去引擎管理安装
+		return
+	}
+	_, _ = a.StartEngine()
 }
 
 // ServiceShutdown implements application.ServiceShutdown.
@@ -317,6 +344,10 @@ func (a *App) ServiceShutdown() error {
 	for id, fn := range a.splatCancels {
 		cancels = append(cancels, fn)
 		delete(a.splatCancels, id)
+	}
+	for id, fn := range a.cropExportCancels {
+		cancels = append(cancels, fn)
+		delete(a.cropExportCancels, id)
 	}
 	if a.splatInstallCancel != nil {
 		cancels = append(cancels, a.splatInstallCancel)
@@ -394,10 +425,8 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	a.mu.Unlock()
 
 	pathsChanged := nextEngines != oldEngines || nextWork != oldWork
-	if pathsChanged {
-		if st := a.backend.Status(); st.State == engine.StateRunning || st.State == engine.StateStarting {
-			return a.GetOverview(), errors.New("请先停止运行中的引擎再修改存储目录")
-		}
+	if pathsChanged && a.hasActiveModelingTasks() {
+		return a.GetOverview(), errors.New("当前有建模任务正在运行，请等待完成后再修改存储目录")
 	}
 
 	maxQ, maxT := config.HardwareCaps(hw)
@@ -462,6 +491,8 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	if pathsChanged {
 		a.viewer.UpdateDataDir(nextPaths.DataDir)
 		_ = a.tasks.Reload(nextPaths.WorkDir)
+		_ = a.backend.Stop()
+		go a.ensureEngineReady()
 	}
 	return a.GetOverview(), nil
 }
@@ -662,6 +693,40 @@ func (a *App) OpenTaskPreview(taskID string) (string, error) {
 		}
 	}
 	return previewURL, nil
+}
+
+// OpenRawDirPreview 以纯原始模式（&raw=1，不加载/不叠加 clip.json）预览 dataDir 下的导出副本目录（如 -cropped）。
+func (a *App) OpenRawDirPreview(dirPath string) (string, error) {
+	clean := filepath.Clean(strings.TrimSpace(dirPath))
+	if clean == "" || clean == "." {
+		return "", errors.New("预览目录为空")
+	}
+	dataAbs, err := filepath.Abs(a.paths.DataDir)
+	if err != nil {
+		return "", fmt.Errorf("解析数据目录失败: %w", err)
+	}
+	targetAbs, err := filepath.Abs(clean)
+	if err != nil {
+		return "", fmt.Errorf("解析预览目录失败: %w", err)
+	}
+	rel, err := filepath.Rel(dataAbs, targetAbs)
+	if err != nil || rel == "." || rel == ".." || strings.Contains(rel, "..") || strings.ContainsAny(rel, `/\`) {
+		return "", errors.New("仅支持预览数据根目录下的导出副本目录")
+	}
+	if err := viewer.ValidateDataSubdir(a.paths.DataDir, rel); err != nil {
+		return "", err
+	}
+	_, previewURL, ok := a.viewer.TaskTilesURL(rel)
+	if !ok {
+		return "", errors.New("本地预览服务尚未就绪")
+	}
+	rawURL := previewURL + "&raw=1"
+	if a.wailsApp != nil {
+		if err := a.wailsApp.Browser.OpenURL(rawURL); err != nil {
+			return "", err
+		}
+	}
+	return rawURL, nil
 }
 
 // GenerateTaskTerrain runs zero-Docker Quantized-Mesh terrain tiling asynchronously for a task's DTM/DSM rasters.

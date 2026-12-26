@@ -14,8 +14,65 @@ const copiedKey = ref('')
 const nowMs = ref(Date.now())
 const deleteFilesChecked = ref(false)
 const removeError = ref('')
+const taskBoundary = ref(null)
+const taskBoundarySource = ref('')
+const taskBoundaryError = ref('')
+const showBoundaryModal = ref(false)
+const showCropExportModal = ref(false)
+const cropExportOutName = ref('')
+const cropExportPlan = ref(null)
+const cropExportLoading = ref(false)
+const cropExportError = ref('')
+const cropExportProbePlan = ref(null)
+const cropExportProbeLines = ref([])
+const cropExportProbeLoading = ref(false)
 let copyTimer = null
 let clockTimer = null
+let boundaryLoadSeq = 0
+let cropProbeSeq = 0
+
+const isSelectedCropExporting = computed(() =>
+  Boolean(store.selectedTask?.id && store.cropExportRunningMap?.[store.selectedTask.id])
+)
+const selectedCropExportResult = computed(() =>
+  store.selectedTask?.id ? store.cropExportResultMap?.[store.selectedTask.id] || null : null
+)
+const selectedCropExportError = computed(() =>
+  store.selectedTask?.id ? store.cropExportErrorMap?.[store.selectedTask.id] || '' : ''
+)
+const cropExportSelectedKeys = ref([])
+const exactCropKeys = computed(() =>
+  (cropExportPlan.value?.items || []).filter((it) => it.status === 'exact').map((it) => it.key)
+)
+const canPreviewLastCropExport = computed(() => {
+  const items = selectedCropExportResult.value?.items || []
+  return items.some((it) => it.status === 'done' && ['mesh', 'splat', 'pointcloud'].includes(it.key))
+})
+
+function syncSelectedKeysFromPlan(plan, preserveExisting = false) {
+  const exact = (plan?.items || []).filter((it) => it.status === 'exact').map((it) => it.key)
+  if (!preserveExisting) {
+    cropExportSelectedKeys.value = exact
+    return
+  }
+  const kept = cropExportSelectedKeys.value.filter((k) => exact.includes(k))
+  cropExportSelectedKeys.value = kept.length > 0 ? kept : exact
+}
+
+function toggleCropExportKey(key, checked) {
+  const set = new Set(cropExportSelectedKeys.value)
+  if (checked) set.add(key)
+  else set.delete(key)
+  cropExportSelectedKeys.value = Array.from(set)
+}
+
+function toggleAllCropExportKeys() {
+  if (cropExportSelectedKeys.value.length === exactCropKeys.value.length) {
+    cropExportSelectedKeys.value = []
+  } else {
+    cropExportSelectedKeys.value = [...exactCropKeys.value]
+  }
+}
 
 const isRemovingSelected = computed(
   () => !!store.selectedTask && store.removingTaskId === store.selectedTask.id
@@ -71,10 +128,89 @@ const presetLabel = computed(() => {
   return '历史导入'
 })
 
+watch(
+  () => [
+    store.selectedTask?.id,
+    store.selectedTask?.outputDir,
+    store.selectedTask?.customOptions?.boundary
+  ],
+  async () => {
+    const t = store.selectedTask
+    const reqId = ++boundaryLoadSeq
+    taskBoundary.value = null
+    taskBoundarySource.value = ''
+    taskBoundaryError.value = ''
+    showBoundaryModal.value = false
+    if (!t) return
+
+    try {
+      if (t.outputDir) {
+        const fileRes = await store.readTaskBoundary(t.outputDir)
+        if (reqId !== boundaryLoadSeq) return
+        if (fileRes?.normalizedGeoJson) {
+          taskBoundary.value = fileRes
+          taskBoundarySource.value = 'boundary.geojson 文件'
+          return
+        }
+      }
+      const rawOpt = t.customOptions?.boundary
+      if (rawOpt && String(rawOpt).trim()) {
+        const optRes = await store.parseBoundaryText(String(rawOpt))
+        if (reqId !== boundaryLoadSeq) return
+        if (optRes?.normalizedGeoJson) {
+          taskBoundary.value = optRes
+          taskBoundarySource.value = '任务参数'
+        }
+      }
+    } catch (err) {
+      if (reqId !== boundaryLoadSeq) return
+      taskBoundaryError.value = err?.message || String(err)
+    }
+  },
+  { immediate: true }
+)
+
+const formattedTaskBoundary = computed(() => {
+  const raw = taskBoundary.value?.normalizedGeoJson
+  if (!raw) return ''
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+})
+
+function formatBoundaryAreaSqM(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return n >= 10000 ? Math.round(n).toLocaleString('zh-CN') : n.toFixed(1)
+}
+
+function formatBoundaryBBox(bbox) {
+  if (!Array.isArray(bbox) || bbox.length !== 4) return '-'
+  return bbox.map((n) => Number(n).toFixed(6)).join(', ')
+}
+
+function exportTaskBoundary() {
+  const text = taskBoundary.value?.normalizedGeoJson
+  if (!text) return
+  const blob = new Blob([text], { type: 'application/geo+json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'boundary.geojson'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
 const customOptionChips = computed(() => {
   const opts = store.selectedTask?.customOptions
   if (!opts || typeof opts !== 'object') return []
-  return Object.entries(opts).map(([k, v]) => `${k}=${String(v)}`)
+  return Object.entries(opts).map(([k, v]) =>
+    k === 'boundary' ? 'boundary=<已设置>' : `${k}=${String(v)}`
+  )
 })
 
 const artifactItems = computed(() => {
@@ -93,10 +229,14 @@ const artifactItems = computed(() => {
 
 const canPreviewTask = computed(() => !!(store.selectedTask?.has3DTiles || store.selectedTask?.hasSplat))
 const splatFastMode = ref(!store.splatToolchain?.hasGpu)
+const splatTightCrop = ref(false)
+const splatKeepSourcePly = ref(false)
 
 function handleSplatPopconfirmShow(show) {
   if (show) {
     splatFastMode.value = !store.splatToolchain?.hasGpu
+    splatTightCrop.value = false
+    splatKeepSourcePly.value = false
   }
 }
 const splatBtnVisible = computed(() => {
@@ -128,13 +268,159 @@ async function handleGenerateSplat() {
   const t = store.selectedTask
   if (!t) return
   const opts = splatFastMode.value
-    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 0, force: !!t.hasSplat }
-    : { totalSteps: 10000, maxResolution: 1600, shDegree: 3, force: !!t.hasSplat }
+    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 0, filterPreset: splatTightCrop.value ? 'tight' : 'standard', keepSourcePly: splatKeepSourcePly.value, force: !!t.hasSplat }
+    : { totalSteps: 10000, maxResolution: 1600, shDegree: 3, filterPreset: splatTightCrop.value ? 'tight' : 'standard', keepSourcePly: splatKeepSourcePly.value, force: !!t.hasSplat }
   await store.generateSplat(t.id, opts)
 }
 
+function formatBytesMB(bytes) {
+  const n = Number(bytes) || 0
+  if (n <= 0) return '0 MB'
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function cropItemStatusLabel(status) {
+  switch (status) {
+    case 'exact': return '精确裁剪'
+    case 'done': return '已完成'
+    case 'skipped': return '已跳过'
+    case 'failed': return '失败'
+    case 'unavailable': return '不可裁剪'
+    case 'unsupported': return '暂不支持'
+    default: return '无成果'
+  }
+}
+
+async function openCropExportModal() {
+  const t = store.selectedTask
+  if (!t || isSelectedCropExporting.value) return
+  showCropExportModal.value = true
+  cropExportPlan.value = null
+  cropExportError.value = ''
+  cropExportLoading.value = true
+  try {
+    const plan = await store.previewTaskCropExport(t.id, '')
+    cropExportPlan.value = plan
+    cropExportOutName.value = plan?.suggestedOutName || ''
+    syncSelectedKeysFromPlan(plan, false)
+  } catch (err) {
+    cropExportError.value = err?.message || String(err)
+  } finally {
+    cropExportLoading.value = false
+  }
+}
+
+async function refreshCropExportPlan() {
+  const t = store.selectedTask
+  if (!t) return
+  cropExportError.value = ''
+  cropExportLoading.value = true
+  try {
+    const plan = await store.previewTaskCropExport(t.id, cropExportOutName.value)
+    cropExportPlan.value = plan
+    syncSelectedKeysFromPlan(plan, true)
+  } catch (err) {
+    cropExportError.value = err?.message || String(err)
+  } finally {
+    cropExportLoading.value = false
+  }
+}
+
+async function handleRunCropExport() {
+  const t = store.selectedTask
+  if (!t || isSelectedCropExporting.value) return
+  cropExportError.value = ''
+  if (cropExportSelectedKeys.value.length === 0) {
+    cropExportError.value = '请至少勾选 1 项要导出的产物'
+    return
+  }
+  try {
+    // 关弹窗前先校验目标目录是否已存在，避免弹窗关掉却未真正启动
+    const latestPlan = await store.previewTaskCropExport(t.id, cropExportOutName.value)
+    cropExportPlan.value = latestPlan
+    if (!latestPlan?.hasClip) {
+      cropExportError.value = latestPlan?.disabledReason || '未找到 clip.json'
+      return
+    }
+    if (!latestPlan?.canExportAny) {
+      cropExportError.value = '当前没有可执行真裁剪的成果'
+      return
+    }
+    if (latestPlan?.outDirExists) {
+      cropExportError.value = `导出目录已存在：${latestPlan.outDir}（请更换名称，避免覆盖）`
+      return
+    }
+  } catch (err) {
+    cropExportError.value = err?.message || String(err)
+    return
+  }
+  const outName = cropExportOutName.value
+  const selectedKeys = [...cropExportSelectedKeys.value]
+  showCropExportModal.value = false
+  store.startCropExportBackground(t.id, outName, selectedKeys)
+}
+
+async function probeCropExportAvailability() {
+  const t = store.selectedTask
+  const seq = ++cropProbeSeq
+  cropExportProbePlan.value = null
+  cropExportProbeLines.value = []
+  if (!t || !t.outputDir) {
+    cropExportProbeLoading.value = false
+    cropExportProbeLines.value = ['尚无任务成果目录']
+    return
+  }
+  cropExportProbeLoading.value = true
+  try {
+    const plan = await store.previewTaskCropExport(t.id, '')
+    if (seq !== cropProbeSeq) return
+    cropExportProbePlan.value = plan
+    if (!plan?.hasClip) {
+      cropExportProbeLines.value = [plan?.disabledReason || '未找到 clip.json，请先在三维预览页绘制线框并点击「保存裁剪」']
+    } else if (!plan?.canExportAny) {
+      const lines = (plan?.items || [])
+        .filter((it) => it.status === 'unavailable' || it.status === 'unsupported')
+        .map((it) => `• ${it.label}：${it.reason}`)
+      cropExportProbeLines.value = lines.length > 0
+        ? lines
+        : ['当前没有可执行真裁剪的成果（需保留源网格、splat_source.ply 或存在 DOM/DEM）']
+    }
+  } catch (err) {
+    if (seq !== cropProbeSeq) return
+    cropExportProbeLines.value = [err?.message || String(err)]
+  } finally {
+    if (seq === cropProbeSeq) {
+      cropExportProbeLoading.value = false
+    }
+  }
+}
+
+const cropExportBtnDisabled = computed(() =>
+  cropExportProbeLoading.value || !cropExportProbePlan.value?.hasClip || !cropExportProbePlan.value?.canExportAny
+)
+const cropExportHasTooltip = computed(() =>
+  cropExportProbeLoading.value || cropExportProbeLines.value.length > 0
+)
+
+watch(
+  () => [
+    store.selectedTask?.id,
+    store.selectedTask?.outputDir,
+    store.selectedTask?.status,
+    store.selectedTask?.hasSplat,
+    store.selectedTask?.hasSplatSourcePly,
+    store.selectedTask?.hasSourceMesh,
+    store.selectedTask?.hasClip
+  ],
+  () => {
+    probeCropExportAvailability()
+  },
+  { immediate: true }
+)
+
 onMounted(() => {
   store.refreshSplatToolchain()
+  window.addEventListener('focus', probeCropExportAvailability)
 })
 
 const hasDem = computed(() => !!(store.selectedTask?.hasDtm || store.selectedTask?.hasDsm))
@@ -241,6 +527,7 @@ function openNewTask() {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('focus', probeCropExportAvailability)
   clearTimeout(copyTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
@@ -425,14 +712,62 @@ onBeforeUnmount(() => {
                   <n-checkbox v-model:checked="splatFastMode" size="small">
                     快速模式（5,000 步 / 1280px / SH=0）
                   </n-checkbox>
-                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px">
+                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px; margin-bottom: 6px">
                     不勾选为 10,000 步 / 1600px / SH=3（独显默认）
+                  </div>
+                  <n-checkbox v-model:checked="splatTightCrop" size="small">
+                    单体建筑紧裁剪去雾（alpha≥0.20 / 自适应去大雾块）
+                  </n-checkbox>
+                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px; margin-bottom: 6px">
+                    适合低空环绕单栋楼（去除天空与外圈杂雾）；大测区航测保持关闭
+                  </div>
+                  <n-checkbox v-model:checked="splatKeepSourcePly" size="small">
+                    保留高斯源 PLY（便于后续按画框真裁剪重切）
+                  </n-checkbox>
+                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px">
+                    约多占 300~500 MB/任务；不勾选仍可在预览页用 clip.json 视觉裁剪
                   </div>
                 </div>
               </n-popconfirm>
             </span>
           </template>
           {{ splatBtnTooltip }}
+        </n-tooltip>
+
+        <button
+          v-if="isSelectedCropExporting"
+          type="button"
+          class="am-pill-btn danger"
+          title="后台正在导出真裁剪副本，点击取消并清理临时目录"
+          @click="store.cancelCropExport(store.selectedTask.id)"
+        >
+          <span class="am-spin"></span>
+          <span>取消裁剪导出</span>
+        </button>
+        <n-tooltip
+          v-else-if="store.selectedTask.outputDir && (store.selectedTask.hasClip || store.selectedTask.hasSplat || store.selectedTask.hasOrthophoto || store.selectedTask.hasDsm || store.selectedTask.hasDtm)"
+          :disabled="!cropExportHasTooltip"
+          placement="top"
+          style="max-width: 340px"
+        >
+          <template #trigger>
+            <span style="display: inline-flex">
+              <button
+                type="button"
+                class="am-pill-btn"
+                :disabled="cropExportBtnDisabled"
+                @click="openCropExportModal"
+              >
+                导出裁剪副本
+              </button>
+            </span>
+          </template>
+          <div style="white-space: normal; word-break: break-word; line-height: 1.5; font-size: 12px">
+            <template v-if="cropExportProbeLoading">正在检测裁剪配置与可导出成果...</template>
+            <template v-else>
+              <div v-for="(line, idx) in cropExportProbeLines" :key="idx">{{ line }}</div>
+            </template>
+          </div>
         </n-tooltip>
 
         <span class="am-action-spacer"></span>
@@ -550,6 +885,37 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <template v-if="taskBoundary || taskBoundaryError">
+          <div class="am-divider"></div>
+          <div class="am-detail-kv-row">
+            <span class="am-detail-kv-label">建模范围</span>
+            <div class="am-detail-kv-value" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
+              <template v-if="taskBoundary?.info">
+                <div class="am-row-compact" style="flex-wrap: wrap; gap: 6px">
+                  <span class="am-chip ok">{{ taskBoundarySource }}</span>
+                  <span class="am-small">
+                    {{ taskBoundary.info.vertexCount }} 顶点 · {{ formatBoundaryAreaSqM(taskBoundary.info.areaSqM) }} m²
+                    （{{ Number(taskBoundary.info.areaMu || 0).toFixed(2) }} 亩）
+                  </span>
+                  <span v-if="taskBoundary.info.hasInnerRings" class="am-small" style="color: var(--am-orange)">
+                    含内洞（引擎仅取外环）
+                  </span>
+                </div>
+                <div class="am-row-compact" style="gap: 6px">
+                  <button type="button" class="am-pill-btn" @click="showBoundaryModal = true">
+                    查看摘要
+                  </button>
+                  <button type="button" class="am-pill-btn" @click="exportTaskBoundary">
+                    导出复用
+                  </button>
+                </div>
+              </template>
+              <span v-else class="am-small" style="color: var(--am-red)">
+                边界文件解析失败：{{ taskBoundaryError }}
+              </span>
+            </div>
+          </div>
+        </template>
         <template v-if="customOptionChips.length > 0">
           <div class="am-divider"></div>
           <div class="am-detail-kv-row">
@@ -579,7 +945,7 @@ onBeforeUnmount(() => {
             @click="openNewTask"
           >
             <n-icon size="13"><AddOutline /></n-icon>
-            <span>{{ store.isEngineRunning ? '新建重建任务' : '请先启动引擎' }}</span>
+            <span>{{ store.isEngineRunning ? '新建重建任务' : '请先安装引擎' }}</span>
           </button>
           <button
             v-if="!store.overview?.discoveredRoot"
@@ -592,5 +958,197 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <n-modal
+      v-model:show="showBoundaryModal"
+      preset="card"
+      title="建模范围（WGS84 GeoJSON）"
+      style="width: 620px; max-width: 92vw"
+      :bordered="false"
+    >
+      <div v-if="taskBoundary?.info" class="am-boundary-modal-body">
+        <div class="am-boundary-modal-grid">
+          <div class="am-stat-card">
+            <div class="am-stat-label">独立顶点数</div>
+            <div class="am-stat-value">{{ taskBoundary.info.vertexCount }} 个</div>
+          </div>
+          <div class="am-stat-card">
+            <div class="am-stat-label">面积</div>
+            <div class="am-stat-value">
+              {{ formatBoundaryAreaSqM(taskBoundary.info.areaSqM) }} m²
+              <span class="am-small am-secondary" style="font-weight: 400">
+                （{{ Number(taskBoundary.info.areaMu || 0).toFixed(2) }} 亩）
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="am-small am-secondary" style="margin-top: 10px">
+          <div>来源：{{ taskBoundarySource }}</div>
+          <div class="am-mono">外包盒 [minLon, minLat, maxLon, maxLat]：{{ formatBoundaryBBox(taskBoundary.info.bbox) }}</div>
+          <div v-if="taskBoundary.info.hasInnerRings" style="color: var(--am-orange); margin-top: 4px">
+            提示：该边界含内洞，ODX 建模仅取外环。
+          </div>
+        </div>
+        <pre class="am-boundary-json am-mono">{{ formattedTaskBoundary }}</pre>
+        <div class="am-row-compact" style="justify-content: flex-end; margin-top: 12px; gap: 8px">
+          <button type="button" class="am-pill-btn" @click="copyText('boundaryJson', taskBoundary.normalizedGeoJson)">
+            {{ copiedKey === 'boundaryJson' ? '已复制' : '复制 GeoJSON' }}
+          </button>
+          <button type="button" class="am-pill-btn solid-accent" @click="exportTaskBoundary">
+            导出 boundary.geojson
+          </button>
+        </div>
+      </div>
+    </n-modal>
+
+    <n-modal
+      v-model:show="showCropExportModal"
+      preset="card"
+      title="导出真裁剪副本（-cropped）"
+      style="width: 640px; max-width: 92vw"
+      :bordered="false"
+    >
+      <div style="font-size: 12px; line-height: 1.55">
+        <div class="am-secondary" style="margin-bottom: 10px">
+          原任务成果目录只读不改；在同级新建独立目录并原子写入，失败或取消自动清理临时文件。
+        </div>
+        <div v-if="cropExportLoading" class="am-secondary" style="padding: 12px 0">正在读取 clip.json 与评估成果...</div>
+        <n-alert v-if="cropExportError || selectedCropExportError" type="error" :bordered="false" style="margin-bottom: 10px">
+          {{ cropExportError || selectedCropExportError }}
+        </n-alert>
+
+        <n-alert v-if="selectedCropExportResult" type="success" :bordered="false" style="margin-bottom: 10px">
+          <div class="am-row-compact" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
+            <span>
+              上次导出完成：{{ selectedCropExportResult.fileCount }} 个文件，{{ formatBytesMB(selectedCropExportResult.exportedBytes) }}（{{ Number(selectedCropExportResult.elapsedSec || 0).toFixed(1) }}s）
+            </span>
+            <div class="am-row-compact" style="gap: 6px">
+              <button
+                v-if="canPreviewLastCropExport"
+                type="button"
+                class="am-pill-btn"
+                title="以纯原始模式（不叠加 clip.json、无橙线）预览导出的真裁剪三维模型"
+                @click="store.openRawDirPreview(selectedCropExportResult.outputDir)"
+              >
+                预览导出副本
+              </button>
+              <button type="button" class="am-pill-btn solid-accent" @click="store.openFolder(selectedCropExportResult.outputDir)">
+                打开上次导出目录
+              </button>
+            </div>
+          </div>
+          <div class="am-mono am-small" style="margin-top: 4px; word-break: break-all">{{ selectedCropExportResult.outputDir }}</div>
+        </n-alert>
+
+        <template v-if="cropExportPlan">
+          <div class="am-crop-export-meta">
+            <span>保留框：<strong>{{ cropExportPlan.keepCount }}</strong></span>
+            <span>挖洞框：<strong>{{ cropExportPlan.cutCount }}</strong></span>
+            <span v-if="cropExportPlan.keepAreaSqM > 0">
+              保留面积：<strong>{{ formatBoundaryAreaSqM(cropExportPlan.keepAreaSqM) }} m²</strong>（{{ Number(cropExportPlan.keepAreaMu || 0).toFixed(2) }} 亩）
+            </span>
+          </div>
+          <div class="am-row-compact" style="margin: 10px 0 4px; gap: 8px">
+            <span class="am-small am-secondary" style="white-space: nowrap">导出目录名</span>
+            <n-input
+              v-model:value="cropExportOutName"
+              size="small"
+              :status="cropExportPlan.outDirExists ? 'error' : undefined"
+              placeholder="默认为 自动生成不重名目录"
+              @blur="refreshCropExportPlan"
+            />
+          </div>
+          <div v-if="cropExportPlan.outDirExists" class="am-small" style="color: var(--am-red); margin-bottom: 8px">
+            该目录已存在，请更换名称后再导出（避免覆盖原导出）。
+          </div>
+          <div class="am-row-compact" style="justify-content: space-between; margin: 8px 0 6px">
+            <span class="am-small am-secondary">选择要导出的产物（已选 {{ cropExportSelectedKeys.length }} / {{ exactCropKeys.length }} 项）</span>
+            <button
+              v-if="exactCropKeys.length > 0"
+              type="button"
+              class="am-pill-btn"
+              style="padding: 2px 8px; font-size: 11px"
+              @click="toggleAllCropExportKeys"
+            >
+              {{ cropExportSelectedKeys.length === exactCropKeys.length ? '取消全选' : '全选可用' }}
+            </button>
+          </div>
+          <div class="am-crop-export-list">
+            <div v-for="item in cropExportPlan.items" :key="item.key" class="am-crop-export-item">
+              <div class="am-row-compact" style="justify-content: space-between; gap: 8px">
+                <div class="am-row-compact" style="gap: 8px; min-width: 0">
+                  <n-checkbox
+                    v-if="item.status === 'exact'"
+                    :checked="cropExportSelectedKeys.includes(item.key)"
+                    @update:checked="(v) => toggleCropExportKey(item.key, v)"
+                  />
+                  <strong>{{ item.label }}</strong>
+                </div>
+                <span class="am-chip" :class="{ ok: item.status === 'exact' }">
+                  {{ cropItemStatusLabel(item.status) }}
+                  <template v-if="item.originalBytes > 0"> · 原 {{ formatBytesMB(item.originalBytes) }}</template>
+                </span>
+              </div>
+              <div class="am-small am-secondary" style="margin-top: 2px">{{ item.reason }}</div>
+            </div>
+          </div>
+          <div class="am-row-compact" style="justify-content: space-between; margin-top: 14px; gap: 8px">
+            <span class="am-small am-secondary">点击「开始导出」后弹窗会自动关闭，可在主界面按钮与控制台查看进度。</span>
+            <div class="am-row-compact" style="gap: 8px">
+              <button type="button" class="am-pill-btn" @click="showCropExportModal = false">取消</button>
+              <button
+                type="button"
+                class="am-pill-btn solid-accent"
+                :disabled="!cropExportPlan.canExportAny || cropExportPlan.outDirExists || cropExportSelectedKeys.length === 0"
+                @click="handleRunCropExport"
+              >
+                开始导出（{{ cropExportSelectedKeys.length }}）
+              </button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </n-modal>
   </div>
 </template>
+
+<style scoped>
+.am-boundary-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.am-boundary-json {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--am-bg-terminal);
+  border: 1px solid var(--am-border);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--am-term-text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.am-crop-export-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--am-bg-card);
+  border: 1px solid var(--am-border);
+}
+.am-crop-export-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.am-crop-export-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--am-bg-card);
+  border: 1px solid var(--am-border);
+}
+</style>
