@@ -223,3 +223,42 @@ func TestAppendTaskLogPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected persisted crop log after restart, got %+v", logs)
 	}
 }
+
+func TestSetActiveCropDirPersists(t *testing.T) {
+	workDir := t.TempDir()
+	seed := []TaskRecord{{
+		ID:       "job-crop-active",
+		NodeUUID: "uuid-crop-active",
+		Name:     "默认裁剪副本",
+		Status:   StateCompleted,
+	}}
+	raw, _ := json.Marshal(seed)
+	if err := os.WriteFile(filepath.Join(workDir, "tasks.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(workDir, &spySink{})
+	if _, err := mgr.SetActiveCropDir("missing", "x-cropped"); err == nil {
+		t.Fatal("expected error for missing task")
+	}
+	rec, err := mgr.SetActiveCropDir("job-crop-active", "uuid-crop-active-cropped-3")
+	if err != nil {
+		t.Fatalf("SetActiveCropDir failed: %v", err)
+	}
+	if rec.ActiveCropDir != "uuid-crop-active-cropped-3" {
+		t.Fatalf("unexpected ActiveCropDir: %q", rec.ActiveCropDir)
+	}
+
+	// Simulate restart and verify persistence.
+	mgr2 := NewManager(workDir, &spySink{})
+	loaded, ok := mgr2.Get("job-crop-active")
+	if !ok || loaded.ActiveCropDir != "uuid-crop-active-cropped-3" {
+		t.Fatalf("expected persisted ActiveCropDir after reload, got ok=%v val=%q", ok, loaded.ActiveCropDir)
+	}
+
+	// Clearing restores original.
+	cleared, err := mgr2.SetActiveCropDir("job-crop-active", "")
+	if err != nil || cleared.ActiveCropDir != "" {
+		t.Fatalf("expected empty ActiveCropDir after clear, got %q err=%v", cleared.ActiveCropDir, err)
+	}
+}

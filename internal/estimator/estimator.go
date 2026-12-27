@@ -14,6 +14,9 @@ import (
 // ModelVersion identifies the calibrated coefficient table revision.
 const ModelVersion = "2026.12-v4"
 
+// keepSourceMeshOptionKey matches tasks.KeepSourceMeshOptionKey without introducing a package cycle.
+const keepSourceMeshOptionKey = "aeromesh-keep-source-mesh"
+
 // Input describes a candidate reconstruction task before submission.
 type Input struct {
 	PhotoCount    int            `json:"photoCount"`
@@ -77,6 +80,8 @@ type resolvedParams struct {
 	splitThreshold  int
 	splitOverlap    int
 	hasOrthoAndDem  bool
+	skip3DModel     bool
+	keepSourceMesh  bool
 }
 
 func resolveParams(in Input) resolvedParams {
@@ -167,6 +172,8 @@ func resolveParams(in Input) resolvedParams {
 	if optBool(opts, "skip-orthophoto") && !optBool(opts, "dsm") && !optBool(opts, "dtm") && p == "fast" {
 		res.hasOrthoAndDem = false
 	}
+	res.skip3DModel = optBool(opts, "skip-3dmodel")
+	res.keepSourceMesh = optBool(opts, keepSourceMeshOptionKey)
 
 	return res
 }
@@ -438,7 +445,7 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 		}
 	}
 
-	baseMin, ramPeak, diskGB, splitActive, submodels, rp := baseEstimate(in, hw, effectiveThreads)
+	baseMin, ramPeak, baseDiskGB, splitActive, submodels, rp := baseEstimate(in, hw, effectiveThreads)
 
 	// Local history calibration using completed tasks with matching preset or pc-quality.
 	var ratios []float64
@@ -483,8 +490,14 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 	ramMin := round1(math.Max(1.5, ramPeak*0.85))
 	ramMax := round1(math.Max(ramMin+0.5, ramPeak*1.12))
 
-	diskMin := round1(math.Max(0.2, diskGB*0.75))
-	diskMax := round1(math.Max(diskMin+0.2, diskGB*1.35))
+	// Keep-source-mesh retains odm_texturing (~16~18% of base deliverable footprint, e.g. d68a7a77: 862.5MB / 5.2GB).
+	// Peak workspace disk uses pre-retention baseDiskGB because odm_texturing is always produced during modeling.
+	deliverableDiskGB := baseDiskGB
+	if rp.keepSourceMesh && !rp.skip3DModel {
+		deliverableDiskGB *= 1.18
+	}
+	diskMin := round1(math.Max(0.2, deliverableDiskGB*0.75))
+	diskMax := round1(math.Max(diskMin+0.2, deliverableDiskGB*1.35))
 
 	// Peak workspace disk includes undistorted images (~0.015 GB/photo) and depthmaps (~0.006 GB/photo scaled by pc-quality)
 	// plus deliverable outputs. Anchor calibrated from 974-photo fast run (~24.3 GB before meshing/tiling).
@@ -493,9 +506,9 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 	if splitActive {
 		peakExtraGB *= 1.15
 	}
-	peakDiskGB := diskGB + peakExtraGB
+	peakDiskGB := baseDiskGB + peakExtraGB
 	peakDiskMin := round1(math.Max(diskMin, peakDiskGB*0.85))
-	peakDiskMax := round1(math.Max(peakDiskMin+0.3, peakDiskGB*1.20))
+	peakDiskMax := round1(math.Max(math.Max(peakDiskMin+0.3, diskMax), peakDiskGB*1.20))
 
 	parallelTasks := in.ParallelTasks
 	if parallelTasks < 1 {
@@ -570,6 +583,9 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 	outputs := []string{"3D Tiles (KTX2)"}
 	if rp.hasOrthoAndDem {
 		outputs = append(outputs, "DSM", "DTM", "正射 DOM")
+	}
+	if rp.keepSourceMesh && !rp.skip3DModel {
+		outputs = append(outputs, "源网格 OBJ")
 	}
 
 	ramBudgetForSplit := hw.TotalRAMGB

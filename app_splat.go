@@ -489,15 +489,6 @@ func (a *App) runSplatPipeline(
 		return err
 	}
 
-	if keepSourcePLY {
-		dstSource := filepath.Join(taskDir, "splat_source.ply")
-		if cerr := copyFileAtomic(plyPath, dstSource); cerr != nil {
-			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 警告：保留高斯源 PLY 失败：%v", cerr))
-		} else if info, serr := os.Stat(dstSource); serr == nil {
-			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 已保留高斯源 PLY：splat_source.ply（%.1f MB，便于后续按画框真裁剪重切）", float64(info.Size())/(1024*1024)))
-		}
-	}
-
 	tileInputPLY := plyPath
 	if sceneBounds, ok := splat.ComputeReconstructionBounds(rec); ok {
 		filterOpts, filterNote, oerr := splat.ResolveSplatClipOptions(plyPath, sceneBounds, filterPreset)
@@ -517,6 +508,19 @@ func (a *App) runSplatPipeline(
 			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] [%s] 已裁剪飞点/雾块高斯 %d 个（保留 %d / %d；越界=%d 透明=%d 超大=%d 无效=%d）",
 				filterNote, dropped, fstats.Kept, fstats.Total, fstats.DroppedOutside, fstats.DroppedOpacity, fstats.DroppedScale, fstats.DroppedInvalid))
 			tileInputPLY = filteredPLY
+		}
+	}
+
+	if keepSourcePLY {
+		dstSource := filepath.Join(taskDir, "splat_source.ply")
+		if cerr := copyFileAtomic(tileInputPLY, dstSource); cerr != nil {
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 警告：保留高斯源 PLY 失败：%v", cerr))
+		} else if info, serr := os.Stat(dstSource); serr == nil {
+			label := "高斯源 PLY"
+			if tileInputPLY != plyPath {
+				label = "去噪后的高斯源 PLY"
+			}
+			a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 已保留%s：splat_source.ply（%.1f MB，便于后续按画框真裁剪重切）", label, float64(info.Size())/(1024*1024)))
 		}
 	}
 

@@ -28,6 +28,7 @@ import {
   ImportLocalEngineZip,
   ImportLocalSplatPack,
   InstallVCRedist,
+  ListTaskCropExports,
   OpenFolder,
   OpenRawDirPreview,
   OpenTaskPreview,
@@ -38,6 +39,7 @@ import {
   SaveSettings,
   SaveTaskBoundary,
   SelectAndParseBoundaryFile,
+  SetTaskActiveCropExport,
   StartAppSelfUpdate,
   StartEngineOnlineInstall,
   StartSplatPackOnlineInstall,
@@ -356,6 +358,25 @@ export const useAppStore = defineStore('aeromesh', () => {
 
   async function previewTaskCropExport(id, outName = '') {
     return await PreviewTaskCropExport(id, outName)
+  }
+
+  async function listCropExports(id) {
+    if (!id) return []
+    return (await ListTaskCropExports(id)) || []
+  }
+
+  async function setActiveCropExport(id, dirName = '') {
+    if (!id) return null
+    const updated = await SetTaskActiveCropExport(id, dirName || '')
+    if (updated?.id) {
+      const idx = tasks.value.findIndex((t) => t.id === updated.id)
+      if (idx >= 0) {
+        const next = tasks.value.slice()
+        next[idx] = updated
+        tasks.value = next
+      }
+    }
+    return updated
   }
 
   async function openRawDirPreview(dirPath) {
@@ -842,6 +863,8 @@ export const useAppStore = defineStore('aeromesh', () => {
     generateSplat,
     cancelSplat,
     previewTaskCropExport,
+    listCropExports,
+    setActiveCropExport,
     startCropExportBackground,
     cancelCropExport,
     exportTaskCropped,

@@ -325,12 +325,23 @@ export function InstallVCRedist(installerPath) {
 }
 
 /**
+ * ListTaskCropExports 扫描任务目录同级下的历史真裁剪副本（<baseName>-cropped / <baseName>-cropped-*），按修改时间倒序返回。
+ * @param {string} taskID
+ * @returns {$CancellablePromise<$models.CropExportHistoryEntry[]>}
+ */
+export function ListTaskCropExports(taskID) {
+    return $Call.ByID(837417501, taskID).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
+    }));
+}
+
+/**
  * ListTasks returns the current sorted task queue.
  * @returns {$CancellablePromise<tasks$0.TaskRecord[]>}
  */
 export function ListTasks() {
     return $Call.ByID(3109076673).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType13($result);
+        return $$createType15($result);
     }));
 }
 
@@ -368,7 +379,7 @@ export function OpenTaskPreview(taskID) {
  */
 export function ParseBoundaryText(raw) {
     return $Call.ByID(1889094689, raw).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType16($result);
     }));
 }
 
@@ -381,7 +392,7 @@ export function ParseBoundaryText(raw) {
  */
 export function PreviewTaskCropExport(taskID, outName) {
     return $Call.ByID(3408129406, taskID, outName).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType15($result);
+        return $$createType17($result);
     }));
 }
 
@@ -392,7 +403,7 @@ export function PreviewTaskCropExport(taskID, outName) {
  */
 export function ReadTaskBoundary(taskDir) {
     return $Call.ByID(3907411210, taskDir).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType16($result);
     }));
 }
 
@@ -439,7 +450,19 @@ export function SaveTaskBoundary(taskDir, geojson) {
  */
 export function SelectAndParseBoundaryFile() {
     return $Call.ByID(1367359285).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType16($result);
+    }));
+}
+
+/**
+ * SetTaskActiveCropExport 设置或清除任务默认预览/打开的真裁剪副本（dirName 为空表示恢复原版）。
+ * @param {string} taskID
+ * @param {string} dirName
+ * @returns {$CancellablePromise<tasks$0.TaskRecord>}
+ */
+export function SetTaskActiveCropExport(taskID, dirName) {
+    return $Call.ByID(228061952, taskID, dirName).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
     }));
 }
 
@@ -460,7 +483,7 @@ export function StartAppSelfUpdate(manifestURL) {
  */
 export function StartEngine() {
     return $Call.ByID(2191237769).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType16($result);
+        return $$createType18($result);
     }));
 }
 
@@ -488,12 +511,12 @@ export function StartSplatPackOnlineInstall(manifestURL) {
  */
 export function StopEngine() {
     return $Call.ByID(2525334883).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType16($result);
+        return $$createType18($result);
     }));
 }
 
 /**
- * SwitchEngineVersion switches active.json to another installed version (requires engine stopped).
+ * SwitchEngineVersion switches active.json to another installed version and refreshes the direct engine state.
  * @param {string} version
  * @returns {$CancellablePromise<$models.AppOverview>}
  */
@@ -510,7 +533,7 @@ export function SwitchEngineVersion(version) {
  */
 export function ValidateBoundaryFilePath(path) {
     return $Call.ByID(1841547812, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType16($result);
     }));
 }
 
@@ -528,7 +551,9 @@ const $$createType9 = $models.AppOverview.createFrom;
 const $$createType10 = $models.SplatToolchainStatus.createFrom;
 const $$createType11 = $Create.Array($Create.Any);
 const $$createType12 = updater$0.InstallResult.createFrom;
-const $$createType13 = $Create.Array($$createType3);
-const $$createType14 = $models.BoundaryParseResult.createFrom;
-const $$createType15 = $models.CropExportPlan.createFrom;
-const $$createType16 = engine$0.Status.createFrom;
+const $$createType13 = $models.CropExportHistoryEntry.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = $Create.Array($$createType3);
+const $$createType16 = $models.BoundaryParseResult.createFrom;
+const $$createType17 = $models.CropExportPlan.createFrom;
+const $$createType18 = engine$0.Status.createFrom;

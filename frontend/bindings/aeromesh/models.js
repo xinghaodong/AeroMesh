@@ -177,6 +177,128 @@ export class BoundaryParseResult {
 }
 
 /**
+ * CropExportHistoryEntry 描述某个任务在磁盘上的一个历史真裁剪副本目录（-cropped / -cropped-*）。
+ */
+export class CropExportHistoryEntry {
+    /**
+     * Creates a new CropExportHistoryEntry instance.
+     * @param {Partial<CropExportHistoryEntry>} [$$source = {}] - The source object to create the CropExportHistoryEntry.
+     */
+    constructor($$source = {}) {
+        if (!("dirName" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["dirName"] = "";
+        }
+        if (!("fullPath" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["fullPath"] = "";
+        }
+        if (!("shortLabel" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["shortLabel"] = "";
+        }
+        if (!("modTimeMs" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["modTimeMs"] = 0;
+        }
+        if (!("exportedBytes" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["exportedBytes"] = 0;
+        }
+        if (!("fileCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["fileCount"] = 0;
+        }
+        if (!("doneCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["doneCount"] = 0;
+        }
+        if (!("has3DTiles" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["has3DTiles"] = false;
+        }
+        if (!("hasSplat" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasSplat"] = false;
+        }
+        if (!("hasPointCloud" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasPointCloud"] = false;
+        }
+        if (!("hasOrthoTiles" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasOrthoTiles"] = false;
+        }
+        if (!("hasDsmTiles" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasDsmTiles"] = false;
+        }
+        if (!("hasDtmTiles" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hasDtmTiles"] = false;
+        }
+        if (!("isActive" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isActive"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CropExportHistoryEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {CropExportHistoryEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CropExportHistoryEntry(/** @type {Partial<CropExportHistoryEntry>} */($$parsedSource));
+    }
+}
+
+/**
  * CropExportItemStatus 描述单个成果类型的预计或实际裁剪状态。
  */
 export class CropExportItemStatus {
@@ -328,6 +450,13 @@ export class CropExportPlan {
              */
             this["cutCount"] = 0;
         }
+        if (!("spatialBoxCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["spatialBoxCount"] = 0;
+        }
         if (!("hasZRange" in $$source)) {
             /**
              * @member
@@ -405,6 +534,41 @@ export class CropExportPlan {
              */
             this["canExportAny"] = false;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["latestCropDir"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["latestCropLabel"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["clipMatchesLatest"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string[] | undefined}
+             */
+            this["latestDoneKeys"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["sourceSplatNewer"] = undefined;
+        }
         if (!("items" in $$source)) {
             /**
              * @member
@@ -422,10 +586,14 @@ export class CropExportPlan {
      * @returns {CropExportPlan}
      */
     static createFrom($$source = {}) {
-        const $$createField20_0 = $$createType9;
+        const $$createField24_0 = $$createType4;
+        const $$createField26_0 = $$createType9;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("latestDoneKeys" in $$parsedSource) {
+            $$parsedSource["latestDoneKeys"] = $$createField24_0($$parsedSource["latestDoneKeys"]);
+        }
         if ("items" in $$parsedSource) {
-            $$parsedSource["items"] = $$createField20_0($$parsedSource["items"]);
+            $$parsedSource["items"] = $$createField26_0($$parsedSource["items"]);
         }
         return new CropExportPlan(/** @type {Partial<CropExportPlan>} */($$parsedSource));
     }

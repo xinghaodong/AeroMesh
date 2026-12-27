@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AddOutline,
   CheckmarkOutline,
+  ChevronDownOutline,
   CopyOutline,
   CubeOutline,
   FolderOpenOutline
@@ -19,6 +20,78 @@ const taskBoundarySource = ref('')
 const taskBoundaryError = ref('')
 const showBoundaryModal = ref(false)
 const showCropExportModal = ref(false)
+const showSplatModal = ref(false)
+const cropModalPos = ref({ x: 0, y: 0 })
+const splatModalPos = ref({ x: 0, y: 0 })
+let modalDragCleanup = null
+
+function stopModalDrag() {
+  if (modalDragCleanup) {
+    modalDragCleanup()
+    modalDragCleanup = null
+  }
+}
+
+function startModalDrag(e, which) {
+  if (e.button !== 0) return
+  if (e.target?.closest?.('button, .n-base-close')) return
+  const posRef = which === 'splat' ? splatModalPos : cropModalPos
+  const cardEl = e.currentTarget?.closest?.('.n-card')
+  const rect = cardEl?.getBoundingClientRect()
+  const startX = e.clientX
+  const startY = e.clientY
+  const originX = posRef.value.x
+  const originY = posRef.value.y
+  const baseLeft = rect ? rect.left - originX : 0
+  const baseTop = rect ? rect.top - originY : 0
+  const cardW = rect ? rect.width : 0
+  const cardH = rect ? rect.height : 0
+  const minVisible = 64
+
+  e.preventDefault()
+  stopModalDrag()
+  const prevCursor = document.body.style.cursor
+  const prevUserSelect = document.body.style.userSelect
+  document.body.style.cursor = 'grabbing'
+  document.body.style.userSelect = 'none'
+
+  const onMove = (ev) => {
+    let nextX = originX + (ev.clientX - startX)
+    let nextY = originY + (ev.clientY - startY)
+    if (cardW > 0 && cardH > 0) {
+      const minX = -baseLeft - cardW + minVisible
+      const maxX = window.innerWidth - baseLeft - minVisible
+      const minY = -baseTop
+      const maxY = window.innerHeight - baseTop - 44
+      nextX = Math.max(minX, Math.min(maxX, nextX))
+      nextY = Math.max(minY, Math.min(maxY, nextY))
+    }
+    posRef.value = { x: Math.round(nextX), y: Math.round(nextY) }
+  }
+  const onUp = () => stopModalDrag()
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  modalDragCleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    document.body.style.cursor = prevCursor
+    document.body.style.userSelect = prevUserSelect
+  }
+}
+
+watch(showCropExportModal, (open) => {
+  if (open) cropModalPos.value = { x: 0, y: 0 }
+  else stopModalDrag()
+})
+watch(showSplatModal, (open) => {
+  if (open) splatModalPos.value = { x: 0, y: 0 }
+  else stopModalDrag()
+})
+const cropHistory = ref([])
+const cropHistoryLoading = ref(false)
+const cropHistoryError = ref('')
+const cropHistorySelectedDir = ref('')
+const cropHistorySwitching = ref(false)
 const cropExportOutName = ref('')
 const cropExportPlan = ref(null)
 const cropExportLoading = ref(false)
@@ -30,6 +103,7 @@ let copyTimer = null
 let clockTimer = null
 let boundaryLoadSeq = 0
 let cropProbeSeq = 0
+let cropHistorySeq = 0
 
 const isSelectedCropExporting = computed(() =>
   Boolean(store.selectedTask?.id && store.cropExportRunningMap?.[store.selectedTask.id])
@@ -44,10 +118,126 @@ const cropExportSelectedKeys = ref([])
 const exactCropKeys = computed(() =>
   (cropExportPlan.value?.items || []).filter((it) => it.status === 'exact').map((it) => it.key)
 )
-const canPreviewLastCropExport = computed(() => {
-  const items = selectedCropExportResult.value?.items || []
-  return items.some((it) => it.status === 'done' && ['mesh', 'splat', 'pointcloud'].includes(it.key))
+
+const exportDuplicateState = computed(() => {
+  const p = cropExportPlan.value
+  if (!p?.clipMatchesLatest || cropExportSelectedKeys.value.length === 0) return 'fresh'
+  if (p.sourceSplatNewer && cropExportSelectedKeys.value.includes('splat')) return 'splat_newer'
+  const doneSet = new Set(p.latestDoneKeys || [])
+  const hasNewKey = cropExportSelectedKeys.value.some((k) => !doneSet.has(k))
+  return hasNewKey ? 'partial' : 'same'
 })
+function cropShortLabel(dirName, nodeUuid) {
+  if (!dirName) return ''
+  if (nodeUuid && dirName.startsWith(`${nodeUuid}-`)) {
+    return dirName.slice(nodeUuid.length + 1)
+  }
+  return dirName
+}
+const activeCropLabel = computed(() =>
+  cropShortLabel(store.selectedTask?.activeCropDir, store.selectedTask?.nodeUuid)
+)
+const activeCropEntry = computed(() => {
+  const dir = store.selectedTask?.activeCropDir
+  if (!dir) return null
+  return cropHistory.value.find((it) => it.dirName === dir) || null
+})
+const activeCropPath = computed(() => activeCropEntry.value?.fullPath || '')
+const selectedCropHistoryEntry = computed(
+  () => cropHistory.value.find((it) => it.dirName === cropHistorySelectedDir.value) || null
+)
+function canPreviewCropHistoryEntry(entry) {
+  if (!entry) return false
+  return Boolean(
+    entry.has3DTiles ||
+    entry.hasSplat ||
+    entry.hasPointCloud ||
+    entry.hasOrthoTiles ||
+    entry.hasDsmTiles ||
+    entry.hasDtmTiles
+  )
+}
+function formatShortTime(ts) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+const cropHistoryOptions = computed(() =>
+  cropHistory.value.map((it) => {
+    const label = it.shortLabel || cropShortLabel(it.dirName, store.selectedTask?.nodeUuid)
+    const time = formatShortTime(it.modTimeMs)
+    const size = formatBytesMB(it.exportedBytes)
+    const count = `${Number(it.doneCount || 0)}项`
+    const suffix = it.isActive ? '（默认）' : ''
+    return {
+      value: it.dirName,
+      label: `${label} · ${time} · ${size} · ${count}${suffix}`
+    }
+  })
+)
+async function loadCropHistory(taskId = store.selectedTask?.id, preserveSelection = false) {
+  const seq = ++cropHistorySeq
+  if (!taskId) {
+    cropHistory.value = []
+    cropHistorySelectedDir.value = ''
+    cropHistoryError.value = ''
+    cropHistoryLoading.value = false
+    return
+  }
+  cropHistoryLoading.value = true
+  cropHistoryError.value = ''
+  try {
+    const list = await store.listCropExports(taskId)
+    if (seq !== cropHistorySeq) return
+    cropHistory.value = Array.isArray(list) ? list : []
+    if (preserveSelection && cropHistory.value.some((it) => it.dirName === cropHistorySelectedDir.value)) {
+      return
+    }
+    const active = cropHistory.value.find((it) => it.isActive)
+    cropHistorySelectedDir.value = active?.dirName || cropHistory.value[0]?.dirName || ''
+  } catch (err) {
+    if (seq !== cropHistorySeq) return
+    cropHistoryError.value = err?.message || String(err)
+  } finally {
+    if (seq === cropHistorySeq) {
+      cropHistoryLoading.value = false
+    }
+  }
+}
+async function handleSetActiveCrop(dirName) {
+  const t = store.selectedTask
+  if (!t || cropHistorySwitching.value) return
+  cropHistorySwitching.value = true
+  cropHistoryError.value = ''
+  try {
+    await store.setActiveCropExport(t.id, dirName || '')
+    await loadCropHistory(t.id, true)
+  } catch (err) {
+    cropHistoryError.value = err?.message || String(err)
+  } finally {
+    cropHistorySwitching.value = false
+  }
+}
+function handlePrimaryPreview() {
+  const t = store.selectedTask
+  if (!t) return
+  if (t.activeCropDir && activeCropPath.value) {
+    store.openRawDirPreview(activeCropPath.value)
+    return
+  }
+  store.openPreview(t.id)
+}
+function handlePrimaryOpenFolder() {
+  const t = store.selectedTask
+  if (!t) return
+  if (t.activeCropDir && activeCropPath.value) {
+    store.openFolder(activeCropPath.value)
+    return
+  }
+  store.openFolder(t.outputDir)
+}
 
 function syncSelectedKeysFromPlan(plan, preserveExisting = false) {
   const exact = (plan?.items || []).filter((it) => it.status === 'exact').map((it) => it.key)
@@ -80,11 +270,38 @@ const isRemovingSelected = computed(
 
 watch(
   () => store.selectedTask?.id,
-  () => {
+  (taskId) => {
     removeError.value = ''
+    showSplatModal.value = false
+    cropHistory.value = []
+    cropHistorySelectedDir.value = ''
+    cropHistoryError.value = ''
     deleteFilesChecked.value = Boolean(store.overview?.config?.deleteOutputOnRemove)
+    if (taskId && (store.selectedTask?.activeCropDir || showCropExportModal.value)) {
+      loadCropHistory(taskId, false)
+    }
   },
   { immediate: true }
+)
+
+watch(
+  () => store.selectedTask?.activeCropDir,
+  (dir) => {
+    const taskId = store.selectedTask?.id
+    if (taskId && dir) {
+      loadCropHistory(taskId, true)
+    }
+  }
+)
+
+watch(
+  selectedCropExportResult,
+  (res) => {
+    const taskId = store.selectedTask?.id
+    if (taskId && res?.outputDir) {
+      loadCropHistory(taskId, false)
+    }
+  }
 )
 
 function handleRemovePopconfirmShow(show) {
@@ -205,12 +422,20 @@ function exportTaskBoundary() {
   URL.revokeObjectURL(url)
 }
 
+const CUSTOM_OPTION_LABELS = {
+  'aeromesh-keep-source-mesh': '保留源网格'
+}
+
 const customOptionChips = computed(() => {
   const opts = store.selectedTask?.customOptions
   if (!opts || typeof opts !== 'object') return []
-  return Object.entries(opts).map(([k, v]) =>
-    k === 'boundary' ? 'boundary=<已设置>' : `${k}=${String(v)}`
-  )
+  return Object.entries(opts).map(([k, v]) => {
+    const label = CUSTOM_OPTION_LABELS[k] || k
+    if (k === 'aeromesh-keep-source-mesh' && (v === true || v === 'true')) {
+      return label
+    }
+    return k === 'boundary' ? `${label}=<已设置>` : `${label}=${String(v)}`
+  })
 })
 
 const artifactItems = computed(() => {
@@ -228,17 +453,98 @@ const artifactItems = computed(() => {
 })
 
 const canPreviewTask = computed(() => !!(store.selectedTask?.has3DTiles || store.selectedTask?.hasSplat))
-const splatFastMode = ref(!store.splatToolchain?.hasGpu)
+
+const SPLAT_PRESETS = [
+  {
+    key: 'fast',
+    label: '快速预览',
+    desc: '低开销快速验证，适合无独显或小场景试跑',
+    totalSteps: 5000,
+    maxResolution: 1280,
+    shDegree: 0,
+    maxSplats: 800000
+  },
+  {
+    key: 'balanced',
+    label: '均衡默认',
+    desc: '独显推荐，兼顾细节质量、显存与重切耗时',
+    totalSteps: 10000,
+    maxResolution: 1600,
+    shDegree: 3,
+    maxSplats: 2000000
+  },
+  {
+    key: 'high',
+    label: '高质量展示',
+    desc: '更高步数与分辨率，耗时与体积显著增加',
+    totalSteps: 20000,
+    maxResolution: 1920,
+    shDegree: 3,
+    maxSplats: 3000000
+  }
+]
+
+const splatAdvancedOpen = ref(false)
+const splatTotalSteps = ref(10000)
+const splatMaxResolution = ref(1600)
+const splatSHDegree = ref(3)
+const splatMaxSplats = ref(2000000)
 const splatTightCrop = ref(false)
 const splatKeepSourcePly = ref(false)
 
-function handleSplatPopconfirmShow(show) {
-  if (show) {
-    splatFastMode.value = !store.splatToolchain?.hasGpu
-    splatTightCrop.value = false
-    splatKeepSourcePly.value = false
-  }
+const splatActivePreset = computed(() => {
+  const matched = SPLAT_PRESETS.find(
+    (p) =>
+      p.totalSteps === Number(splatTotalSteps.value) &&
+      p.maxResolution === Number(splatMaxResolution.value) &&
+      p.shDegree === Number(splatSHDegree.value) &&
+      p.maxSplats === Number(splatMaxSplats.value)
+  )
+  return matched ? matched.key : 'custom'
+})
+
+const splatPresetBadge = computed(() => {
+  const found = SPLAT_PRESETS.find((p) => p.key === splatActivePreset.value)
+  return found ? found.label : '自定义'
+})
+
+const splatParamsSummary = computed(() => {
+  const steps = Number(splatTotalSteps.value) || 0
+  const res = Number(splatMaxResolution.value) || 0
+  const sh = Number.isFinite(Number(splatSHDegree.value)) ? Number(splatSHDegree.value) : 3
+  const splats = Number(splatMaxSplats.value) || 0
+  return `${steps.toLocaleString('zh-CN')} 步 · ${res}px · SH=${sh} · ${formatSplatsCount(splats)}`
+})
+
+function formatSplatsCount(n) {
+  const num = Number(n) || 0
+  return `${Math.round(num / 1000)}k`
 }
+
+function applySplatPreset(presetKey) {
+  const p = SPLAT_PRESETS.find((item) => item.key === presetKey)
+  if (!p) return
+  splatTotalSteps.value = p.totalSteps
+  splatMaxResolution.value = p.maxResolution
+  splatSHDegree.value = p.shDegree
+  splatMaxSplats.value = p.maxSplats
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Math.round(Number(val))
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+function openSplatModal() {
+  if (splatBtnDisabled.value) return
+  applySplatPreset(store.splatToolchain?.hasGpu ? 'balanced' : 'fast')
+  splatTightCrop.value = false
+  splatKeepSourcePly.value = false
+  splatAdvancedOpen.value = false
+  showSplatModal.value = true
+}
+
 const splatBtnVisible = computed(() => {
   const t = store.selectedTask
   return !!t && (t.status === 'completed' || t.hasOpenSfM || t.hasSplat || t.splatRunning)
@@ -260,6 +566,7 @@ const splatBtnTooltip = computed(() => {
   if (!t.hasOpenSfM) return '缺少 opensfm/reconstruction.json 或 reference_lla.json'
   if (hasRunningModelingTask.value) return '当前有建模任务正在运行，请等待完成后再生成高斯泼溅'
   if (!store.splatToolchain?.ready) return store.splatToolchain?.message || '未检测到 brush.exe 或 gotiler.exe'
+  if (activeCropPath.value) return `从原版重新生成，不影响 ${activeCropLabel.value}`
   return ''
 })
 const splatNoGpuWarning = computed(() => !store.splatToolchain?.hasGpu)
@@ -267,9 +574,17 @@ const splatNoGpuWarning = computed(() => !store.splatToolchain?.hasGpu)
 async function handleGenerateSplat() {
   const t = store.selectedTask
   if (!t) return
-  const opts = splatFastMode.value
-    ? { totalSteps: 5000, maxResolution: 1280, shDegree: 0, filterPreset: splatTightCrop.value ? 'tight' : 'standard', keepSourcePly: splatKeepSourcePly.value, force: !!t.hasSplat }
-    : { totalSteps: 10000, maxResolution: 1600, shDegree: 3, filterPreset: splatTightCrop.value ? 'tight' : 'standard', keepSourcePly: splatKeepSourcePly.value, force: !!t.hasSplat }
+  const def = store.splatToolchain?.hasGpu ? SPLAT_PRESETS[1] : SPLAT_PRESETS[0]
+  const opts = {
+    totalSteps: clampInt(splatTotalSteps.value, 1000, 50000, def.totalSteps),
+    maxResolution: clampInt(splatMaxResolution.value, 640, 2560, def.maxResolution),
+    shDegree: clampInt(splatSHDegree.value, 0, 3, def.shDegree),
+    maxSplats: clampInt(splatMaxSplats.value, 200000, 5000000, def.maxSplats),
+    filterPreset: splatTightCrop.value ? 'tight' : 'standard',
+    keepSourcePly: splatKeepSourcePly.value,
+    force: !!t.hasSplat
+  }
+  showSplatModal.value = false
   await store.generateSplat(t.id, opts)
 }
 
@@ -298,6 +613,7 @@ async function openCropExportModal() {
   cropExportPlan.value = null
   cropExportError.value = ''
   cropExportLoading.value = true
+  loadCropHistory(t.id, false)
   try {
     const plan = await store.previewTaskCropExport(t.id, '')
     cropExportPlan.value = plan
@@ -399,7 +715,7 @@ const cropExportBtnDisabled = computed(() =>
   cropExportProbeLoading.value || !cropExportProbePlan.value?.hasClip || !cropExportProbePlan.value?.canExportAny
 )
 const cropExportHasTooltip = computed(() =>
-  cropExportProbeLoading.value || cropExportProbeLines.value.length > 0
+  cropExportProbeLoading.value || cropExportProbeLines.value.length > 0 || Boolean(activeCropPath.value)
 )
 
 watch(
@@ -440,7 +756,8 @@ const terrainBtnDisabled = computed(
 const terrainBtnTooltip = computed(() => {
   if (store.selectedTask?.terrainSlicing) return '正在生成离线地形切片，请稍候'
   if (hasRunningModelingTask.value) return '当前有建模任务正在运行，请等待完成后再生成地形切片，避免争抢 CPU/内存'
-  return ''
+  if (activeCropPath.value) return `更新 ${activeCropLabel.value} 的地形切片`
+  return '更新原版的地形切片'
 })
 
 const artifactCount = computed(() => artifactItems.value.filter(i => i.ok).length)
@@ -527,6 +844,7 @@ function openNewTask() {
 }
 
 onBeforeUnmount(() => {
+  stopModalDrag()
   window.removeEventListener('focus', probeCropExportAvailability)
   clearTimeout(copyTimer)
   if (clockTimer) clearInterval(clockTimer)
@@ -631,6 +949,49 @@ onBeforeUnmount(() => {
         <div v-if="store.selectedTask.terrainError" class="am-err-text">地形切片失败：{{ store.selectedTask.terrainError }}</div>
         <div v-if="store.selectedTask.splatError" class="am-err-text">高斯泼溅：{{ store.selectedTask.splatError }}</div>
         <div v-if="removeError" class="am-err-text">{{ removeError }}</div>
+        <div v-if="cropHistoryError && !showCropExportModal" class="am-err-text">裁剪版本：{{ cropHistoryError }}</div>
+      </div>
+
+      <div v-if="store.selectedTask.activeCropDir" class="am-active-crop-banner">
+        <div class="am-row-compact" style="gap: 8px; min-width: 0; flex-wrap: wrap">
+          <span class="am-chip ok">当前主版本</span>
+          <span class="am-mono am-small">{{ activeCropLabel }}</span>
+          <span v-if="!cropHistoryLoading && !activeCropPath" class="am-small" style="color: var(--am-orange)">
+            （目录未找到，预览/打开暂回退原版）
+          </span>
+        </div>
+        <div class="am-row-compact" style="gap: 6px; flex-shrink: 0">
+          <button
+            type="button"
+            class="am-pill-btn"
+            :disabled="!canPreviewTask"
+            title="打开原版任务预览以重新绘制 clip.json 裁剪框"
+            @click="store.openPreview(store.selectedTask.id)"
+          >
+            原版预览/画框
+          </button>
+          <n-popconfirm
+            placement="top-end"
+            positive-text="确认切换"
+            negative-text="取消"
+            :positive-button-props="{ size: 'tiny' }"
+            :negative-button-props="{ size: 'tiny' }"
+            @positive-click="handleSetActiveCrop('')"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="am-pill-btn"
+                :disabled="cropHistorySwitching"
+              >
+                恢复原版
+              </button>
+            </template>
+            <div style="max-width: 300px; font-size: 12px; line-height: 1.5">
+              仅切换回原版预览与目录，不会删除裁剪副本 {{ activeCropLabel }}，随时可在「导出裁剪副本」中重新设为默认。
+            </div>
+          </n-popconfirm>
+        </div>
       </div>
 
       <div class="am-action-bar">
@@ -638,8 +999,8 @@ onBeforeUnmount(() => {
           type="button"
           class="am-pill-btn"
           :class="{ 'solid-accent': canPreviewTask }"
-          :disabled="!canPreviewTask"
-          @click="store.openPreview(store.selectedTask.id)"
+          :disabled="!canPreviewTask && !activeCropPath"
+          @click="handlePrimaryPreview"
         >
           <n-icon size="13"><CubeOutline /></n-icon>
           <span>浏览器三维预览</span>
@@ -648,9 +1009,9 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="am-pill-btn"
-          :class="{ 'solid-accent': !canPreviewTask && !!store.selectedTask.outputDir }"
-          :disabled="!store.selectedTask.outputDir"
-          @click="store.openFolder(store.selectedTask.outputDir)"
+          :class="{ 'solid-accent': !canPreviewTask && !activeCropPath && !!store.selectedTask.outputDir }"
+          :disabled="!store.selectedTask.outputDir && !activeCropPath"
+          @click="handlePrimaryOpenFolder"
         >
           <n-icon size="13"><FolderOpenOutline /></n-icon>
           <span>打开产物目录</span>
@@ -684,51 +1045,14 @@ onBeforeUnmount(() => {
         <n-tooltip v-else-if="splatBtnVisible" :disabled="!splatBtnTooltip" placement="top">
           <template #trigger>
             <span style="display: inline-flex">
-              <n-popconfirm
-                placement="top"
-                positive-text="开始生成"
-                negative-text="取消"
+              <button
+                type="button"
+                class="am-pill-btn"
                 :disabled="splatBtnDisabled"
-                @update:show="handleSplatPopconfirmShow"
-                @positive-click="handleGenerateSplat"
+                @click="openSplatModal"
               >
-                <template #trigger>
-                  <button
-                    type="button"
-                    class="am-pill-btn"
-                    :disabled="splatBtnDisabled"
-                  >
-                    <span>{{ store.selectedTask.hasSplat ? '重做高斯泼溅' : '生成高斯泼溅' }}</span>
-                  </button>
-                </template>
-                <div style="min-width: 360px; max-width: 440px; font-size: 12px; line-height: 1.55">
-                  <div style="font-weight: 600; margin-bottom: 4px">生成 3DGS 高斯泼溅（可视化层）</div>
-                  <div style="color: var(--am-orange); margin-bottom: 6px">
-                    定位声明：高斯泼溅仅供可视化展示，不可量测、非测绘成果。
-                  </div>
-                  <div v-if="splatNoGpuWarning" style="color: var(--am-orange); margin-bottom: 6px">
-                    未检测到 NVIDIA 独显，将通过 Vulkan/核显慢速运行，建议小场景勾选快速模式。
-                  </div>
-                  <n-checkbox v-model:checked="splatFastMode" size="small">
-                    快速模式（5,000 步 / 1280px / SH=0）
-                  </n-checkbox>
-                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px; margin-bottom: 6px">
-                    不勾选为 10,000 步 / 1600px / SH=3（独显默认）
-                  </div>
-                  <n-checkbox v-model:checked="splatTightCrop" size="small">
-                    单体建筑紧裁剪去雾（alpha≥0.20 / 自适应去大雾块）
-                  </n-checkbox>
-                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px; margin-bottom: 6px">
-                    适合低空环绕单栋楼（去除天空与外圈杂雾）；大测区航测保持关闭
-                  </div>
-                  <n-checkbox v-model:checked="splatKeepSourcePly" size="small">
-                    保留高斯源 PLY（便于后续按画框真裁剪重切）
-                  </n-checkbox>
-                  <div style="color: var(--am-text-tertiary); margin-top: 2px; padding-left: 22px">
-                    约多占 300~500 MB/任务；不勾选仍可在预览页用 clip.json 视觉裁剪
-                  </div>
-                </div>
-              </n-popconfirm>
+                <span>{{ store.selectedTask.hasSplat ? '重做高斯泼溅' : '生成高斯泼溅' }}</span>
+              </button>
             </span>
           </template>
           {{ splatBtnTooltip }}
@@ -765,6 +1089,9 @@ onBeforeUnmount(() => {
           <div style="white-space: normal; word-break: break-word; line-height: 1.5; font-size: 12px">
             <template v-if="cropExportProbeLoading">正在检测裁剪配置与可导出成果...</template>
             <template v-else>
+              <div v-if="activeCropPath" style="margin-bottom: 4px; color: var(--am-accent)">
+                从原版导出新副本，不影响 {{ activeCropLabel }}
+              </div>
               <div v-for="(line, idx) in cropExportProbeLines" :key="idx">{{ line }}</div>
             </template>
           </div>
@@ -824,16 +1151,16 @@ onBeforeUnmount(() => {
         <div class="am-detail-kv-row">
           <span class="am-detail-kv-label">成果目录</span>
           <div class="am-detail-kv-value">
-            <span class="am-mono am-path-text" :title="store.selectedTask.outputDir || ''">
-              {{ store.selectedTask.outputDir || '待上传后分配' }}
+            <span class="am-mono am-path-text" :title="activeCropPath || store.selectedTask.outputDir || ''">
+              {{ activeCropPath || store.selectedTask.outputDir || '待上传后分配' }}
             </span>
             <button
-              v-if="store.selectedTask.outputDir"
+              v-if="activeCropPath || store.selectedTask.outputDir"
               type="button"
               class="am-inline-copy"
               :class="{ copied: copiedKey === 'outputDir' }"
               :title="copiedKey === 'outputDir' ? '已复制路径' : '复制成果目录路径'"
-              @click="copyText('outputDir', store.selectedTask.outputDir)"
+              @click="copyText('outputDir', activeCropPath || store.selectedTask.outputDir)"
             >
               <n-icon size="13">
                 <CheckmarkOutline v-if="copiedKey === 'outputDir'" />
@@ -842,6 +1169,29 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+        <template v-if="activeCropPath && store.selectedTask.outputDir">
+          <div class="am-divider"></div>
+          <div class="am-detail-kv-row">
+            <span class="am-detail-kv-label">原版源目录</span>
+            <div class="am-detail-kv-value">
+              <span class="am-mono am-path-text" :title="store.selectedTask.outputDir">
+                {{ store.selectedTask.outputDir }}
+              </span>
+              <button
+                type="button"
+                class="am-inline-copy"
+                :class="{ copied: copiedKey === 'sourceOutputDir' }"
+                :title="copiedKey === 'sourceOutputDir' ? '已复制路径' : '复制原版源目录路径'"
+                @click="copyText('sourceOutputDir', store.selectedTask.outputDir)"
+              >
+                <n-icon size="13">
+                  <CheckmarkOutline v-if="copiedKey === 'sourceOutputDir'" />
+                  <CopyOutline v-else />
+                </n-icon>
+              </button>
+            </div>
+          </div>
+        </template>
         <div class="am-divider"></div>
         <template v-if="store.selectedTask.photoDir">
           <div class="am-detail-kv-row">
@@ -1003,11 +1353,30 @@ onBeforeUnmount(() => {
     <n-modal
       v-model:show="showCropExportModal"
       preset="card"
-      title="导出真裁剪副本（-cropped）"
-      style="width: 640px; max-width: 92vw"
+      :style="{
+        width: '640px',
+        maxWidth: '92vw',
+        maxHeight: '88vh',
+        transform: `translate(${cropModalPos.x}px, ${cropModalPos.y}px)`
+      }"
+      :content-style="{
+        display: 'flex',
+        flexDirection: 'column',
+        maxHeight: 'calc(88vh - 58px)',
+        overflow: 'hidden'
+      }"
       :bordered="false"
     >
-      <div style="font-size: 12px; line-height: 1.55">
+      <template #header>
+        <div
+          class="am-modal-drag-header"
+          title="按住拖动可移动弹窗位置"
+          @pointerdown="startModalDrag($event, 'crop')"
+        >
+          导出真裁剪副本（-cropped）
+        </div>
+      </template>
+      <div style="font-size: 12px; line-height: 1.55; display: flex; flex-direction: column; min-height: 0; overflow: hidden">
         <div class="am-secondary" style="margin-bottom: 10px">
           原任务成果目录只读不改；在同级新建独立目录并原子写入，失败或取消自动清理临时文件。
         </div>
@@ -1016,33 +1385,85 @@ onBeforeUnmount(() => {
           {{ cropExportError || selectedCropExportError }}
         </n-alert>
 
-        <n-alert v-if="selectedCropExportResult" type="success" :bordered="false" style="margin-bottom: 10px">
-          <div class="am-row-compact" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
-            <span>
-              上次导出完成：{{ selectedCropExportResult.fileCount }} 个文件，{{ formatBytesMB(selectedCropExportResult.exportedBytes) }}（{{ Number(selectedCropExportResult.elapsedSec || 0).toFixed(1) }}s）
+        <div class="am-crop-history-box">
+          <div class="am-row-compact" style="justify-content: space-between; margin-bottom: 6px">
+            <span class="am-small" style="font-weight: 600">
+              历史裁剪副本
+              <span v-if="cropHistory.length > 0" class="am-secondary" style="font-weight: 400">
+                （{{ cropHistory.length }} 个）
+              </span>
             </span>
-            <div class="am-row-compact" style="gap: 6px">
+            <button
+              type="button"
+              class="am-pill-btn"
+              style="padding: 2px 8px; height: 22px; font-size: 11px"
+              :disabled="cropHistoryLoading"
+              @click="loadCropHistory(store.selectedTask?.id, true)"
+            >
+              {{ cropHistoryLoading ? '刷新中...' : '刷新' }}
+            </button>
+          </div>
+          <div v-if="cropHistoryError" class="am-small" style="color: var(--am-red); margin-bottom: 6px">
+            {{ cropHistoryError }}
+          </div>
+          <div v-if="cropHistoryLoading && cropHistory.length === 0" class="am-small am-secondary">
+            正在扫描历史裁剪副本...
+          </div>
+          <div v-else-if="cropHistory.length === 0" class="am-small am-secondary">
+            暂无历史裁剪副本
+          </div>
+          <template v-else>
+            <n-select
+              v-model:value="cropHistorySelectedDir"
+              :options="cropHistoryOptions"
+              size="small"
+              placeholder="选择历史裁剪副本"
+            />
+            <div class="am-row-compact" style="justify-content: flex-end; margin-top: 8px; gap: 6px; flex-wrap: wrap">
               <button
-                v-if="canPreviewLastCropExport"
                 type="button"
                 class="am-pill-btn"
-                title="以纯原始模式（不叠加 clip.json、无橙线）预览导出的真裁剪三维模型"
-                @click="store.openRawDirPreview(selectedCropExportResult.outputDir)"
+                :disabled="!selectedCropHistoryEntry || !canPreviewCropHistoryEntry(selectedCropHistoryEntry)"
+                title="以纯原始模式（不叠加 clip.json、无橙线）预览所选副本"
+                @click="selectedCropHistoryEntry && store.openRawDirPreview(selectedCropHistoryEntry.fullPath)"
               >
-                预览导出副本
+                预览此副本
               </button>
-              <button type="button" class="am-pill-btn solid-accent" @click="store.openFolder(selectedCropExportResult.outputDir)">
-                打开上次导出目录
+              <button
+                type="button"
+                class="am-pill-btn"
+                :disabled="!selectedCropHistoryEntry"
+                @click="selectedCropHistoryEntry && store.openFolder(selectedCropHistoryEntry.fullPath)"
+              >
+                打开目录
+              </button>
+              <button
+                v-if="selectedCropHistoryEntry?.isActive"
+                type="button"
+                class="am-pill-btn"
+                :disabled="cropHistorySwitching"
+                @click="handleSetActiveCrop('')"
+              >
+                恢复原版
+              </button>
+              <button
+                v-else
+                type="button"
+                class="am-pill-btn solid-accent"
+                :disabled="!selectedCropHistoryEntry || cropHistorySwitching"
+                @click="selectedCropHistoryEntry && handleSetActiveCrop(selectedCropHistoryEntry.dirName)"
+              >
+                设为默认
               </button>
             </div>
-          </div>
-          <div class="am-mono am-small" style="margin-top: 4px; word-break: break-all">{{ selectedCropExportResult.outputDir }}</div>
-        </n-alert>
+          </template>
+        </div>
 
         <template v-if="cropExportPlan">
           <div class="am-crop-export-meta">
             <span>保留框：<strong>{{ cropExportPlan.keepCount }}</strong></span>
             <span>挖洞框：<strong>{{ cropExportPlan.cutCount }}</strong></span>
+            <span v-if="cropExportPlan.spatialBoxCount > 0">立体：<strong>{{ cropExportPlan.spatialBoxCount }}</strong></span>
             <span v-if="cropExportPlan.keepAreaSqM > 0">
               保留面积：<strong>{{ formatBoundaryAreaSqM(cropExportPlan.keepAreaSqM) }} m²</strong>（{{ Number(cropExportPlan.keepAreaMu || 0).toFixed(2) }} 亩）
             </span>
@@ -1091,11 +1512,63 @@ onBeforeUnmount(() => {
               <div class="am-small am-secondary" style="margin-top: 2px">{{ item.reason }}</div>
             </div>
           </div>
-          <div class="am-row-compact" style="justify-content: space-between; margin-top: 14px; gap: 8px">
-            <span class="am-small am-secondary">点击「开始导出」后弹窗会自动关闭，可在主界面按钮与控制台查看进度。</span>
+          <n-alert
+            v-if="exportDuplicateState === 'same'"
+            type="warning"
+            :bordered="false"
+            style="margin-top: 10px; flex-shrink: 0"
+          >
+            <div class="am-row-compact" style="justify-content: space-between; gap: 8px; flex-wrap: wrap">
+              <span>当前裁剪配置与 <strong>{{ cropExportPlan.latestCropLabel }}</strong> 完全一致（所选 {{ cropExportSelectedKeys.length }} 项均已导出），无需重复导出。</span>
+              <button
+                type="button"
+                class="am-pill-btn"
+                style="padding: 1px 8px; height: 22px; font-size: 11px"
+                @click="showCropExportModal = false; store.openPreview(store.selectedTask.id)"
+              >
+                去原版继续画框
+              </button>
+            </div>
+          </n-alert>
+          <n-alert
+            v-else-if="exportDuplicateState === 'splat_newer'"
+            type="info"
+            :bordered="false"
+            style="margin-top: 10px; flex-shrink: 0"
+          >
+            裁剪配置与 <strong>{{ cropExportPlan.latestCropLabel }}</strong> 一致，但原版高斯源（splat_source.ply）已更新，可重新导出覆盖新效果。
+          </n-alert>
+          <n-alert
+            v-else-if="exportDuplicateState === 'partial'"
+            type="info"
+            :bordered="false"
+            style="margin-top: 10px; flex-shrink: 0"
+          >
+            裁剪配置与 <strong>{{ cropExportPlan.latestCropLabel }}</strong> 一致；本次勾选包含上次未导出的产物，可直接补导。
+          </n-alert>
+          <div class="am-row-compact" style="justify-content: space-between; margin-top: 12px; gap: 8px; flex-shrink: 0">
+            <span class="am-small am-secondary">点击后弹窗会自动关闭，可在主界面按钮与控制台查看进度。</span>
             <div class="am-row-compact" style="gap: 8px">
               <button type="button" class="am-pill-btn" @click="showCropExportModal = false">取消</button>
+              <n-popconfirm
+                v-if="exportDuplicateState === 'same'"
+                positive-text="仍要导出"
+                negative-text="取消"
+                @positive-click="handleRunCropExport"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="am-pill-btn"
+                    :disabled="!cropExportPlan.canExportAny || cropExportPlan.outDirExists || cropExportSelectedKeys.length === 0"
+                  >
+                    仍要重新导出（{{ cropExportSelectedKeys.length }}）
+                  </button>
+                </template>
+                当前裁剪配置与 {{ cropExportPlan.latestCropLabel }} 完全一致，确定再生成一份重复副本吗？
+              </n-popconfirm>
               <button
+                v-else
                 type="button"
                 class="am-pill-btn solid-accent"
                 :disabled="!cropExportPlan.canExportAny || cropExportPlan.outDirExists || cropExportSelectedKeys.length === 0"
@@ -1106,6 +1579,167 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </template>
+      </div>
+    </n-modal>
+
+    <n-modal
+      v-model:show="showSplatModal"
+      preset="card"
+      :style="{
+        width: '600px',
+        maxWidth: '92vw',
+        transform: `translate(${splatModalPos.x}px, ${splatModalPos.y}px)`
+      }"
+      :bordered="false"
+    >
+      <template #header>
+        <div
+          class="am-modal-drag-header"
+          title="按住拖动可移动弹窗位置"
+          @pointerdown="startModalDrag($event, 'splat')"
+        >
+          {{ store.selectedTask?.hasSplat ? '重做 3DGS 高斯泼溅（可视化层）' : '生成 3DGS 高斯泼溅（可视化层）' }}
+        </div>
+      </template>
+      <div class="am-splat-modal-body">
+        <div class="am-splat-notice">
+          定位声明：高斯泼溅仅供可视化展示，不可量测、非测绘成果。
+        </div>
+        <div v-if="splatNoGpuWarning" class="am-splat-notice warn">
+          未检测到 NVIDIA 独显，将通过 Vulkan/核显慢速运行，已自动选择「快速预览」预设。
+        </div>
+
+        <div class="am-splat-section-head">
+          <span class="am-small am-secondary">训练质量预设</span>
+          <span class="am-chip" :class="{ ok: splatActivePreset !== 'custom' }">
+            {{ splatPresetBadge }}
+          </span>
+        </div>
+
+        <div class="am-splat-preset-grid">
+          <button
+            v-for="p in SPLAT_PRESETS"
+            :key="p.key"
+            type="button"
+            class="am-splat-preset-card"
+            :class="{ active: splatActivePreset === p.key }"
+            @click="applySplatPreset(p.key)"
+          >
+            <div class="am-splat-preset-title">{{ p.label }}</div>
+            <div class="am-splat-preset-spec am-mono">
+              {{ p.totalSteps }} 步 · {{ p.maxResolution }}px · SH={{ p.shDegree }} · {{ formatSplatsCount(p.maxSplats) }}
+            </div>
+            <div class="am-splat-preset-desc">{{ p.desc }}</div>
+          </button>
+        </div>
+
+        <div class="am-splat-adv-box">
+          <button
+            type="button"
+            class="am-splat-adv-toggle"
+            @click="splatAdvancedOpen = !splatAdvancedOpen"
+          >
+            <div class="am-row-compact" style="gap: 6px">
+              <n-icon size="13" class="am-splat-chevron" :class="{ open: splatAdvancedOpen }">
+                <ChevronDownOutline />
+              </n-icon>
+              <span>高级参数</span>
+              <span v-if="splatActivePreset === 'custom'" class="am-chip am-splat-custom-chip">自定义</span>
+            </div>
+            <span class="am-small am-secondary am-mono">{{ splatParamsSummary }}</span>
+          </button>
+
+          <div v-show="splatAdvancedOpen" class="am-splat-adv-grid">
+            <div class="am-splat-field">
+              <label class="am-splat-field-label">训练步数 (totalSteps)</label>
+              <n-input-number
+                v-model:value="splatTotalSteps"
+                size="small"
+                :min="1000"
+                :max="50000"
+                :step="1000"
+              />
+              <span class="am-splat-field-hint">范围 1,000–50,000，步长 1,000</span>
+            </div>
+
+            <div class="am-splat-field">
+              <label class="am-splat-field-label">训练最大边长 px (maxResolution)</label>
+              <n-input-number
+                v-model:value="splatMaxResolution"
+                size="small"
+                :min="640"
+                :max="2560"
+                :step="64"
+              />
+              <span class="am-splat-field-hint">范围 640–2,560，常用 1280 / 1600 / 1920</span>
+            </div>
+
+            <div class="am-splat-field">
+              <label class="am-splat-field-label">最大高斯点数 (maxSplats)</label>
+              <n-input-number
+                v-model:value="splatMaxSplats"
+                size="small"
+                :min="200000"
+                :max="5000000"
+                :step="100000"
+              />
+              <span class="am-splat-field-hint">范围 200k–5,000k（当前 {{ (Number(splatMaxSplats || 0) / 10000).toFixed(0) }} 万点）</span>
+            </div>
+
+            <div class="am-splat-field">
+              <label class="am-splat-field-label">球谐阶数 (shDegree)</label>
+              <div class="am-segmented am-splat-sh-seg">
+                <button
+                  v-for="deg in [0, 1, 2, 3]"
+                  :key="deg"
+                  type="button"
+                  class="am-seg-item"
+                  :class="{ active: Number(splatSHDegree) === deg }"
+                  @click="splatSHDegree = deg"
+                >
+                  SH={{ deg }}
+                </button>
+              </div>
+              <span class="am-splat-field-hint">SH=3 视角高光更好，但体积与裁剪重切耗时显著增加</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="am-splat-options">
+          <div class="am-splat-option-item">
+            <n-checkbox v-model:checked="splatTightCrop" size="small">
+              单体建筑紧裁剪去雾（alpha≥0.20 / 自适应去大雾块）
+            </n-checkbox>
+            <div class="am-splat-option-desc">
+              适合低空环绕单栋楼（去除天空与外圈杂雾）；大测区航测保持关闭
+            </div>
+          </div>
+          <div class="am-splat-option-item">
+            <n-checkbox v-model:checked="splatKeepSourcePly" size="small">
+              保留高斯源 PLY（便于后续按画框真裁剪重切）
+            </n-checkbox>
+            <div class="am-splat-option-desc">
+              约多占 300~500 MB/任务；不勾选仍可在预览页用 clip.json 视觉裁剪
+            </div>
+          </div>
+        </div>
+
+        <div class="am-row-compact am-splat-footer">
+          <span class="am-small am-secondary">
+            <template v-if="store.splatToolchain?.gpuName">
+              {{ store.splatToolchain.gpuName }}
+            </template>
+            <template v-else-if="splatNoGpuWarning">
+              当前无 NVIDIA 独显（Vulkan/核显模式）
+            </template>
+          </span>
+          <div class="am-row-compact" style="gap: 8px">
+            <button type="button" class="am-pill-btn" @click="showSplatModal = false">取消</button>
+            <button type="button" class="am-pill-btn solid-accent" @click="handleGenerateSplat">
+              {{ store.selectedTask?.hasSplat ? '开始重做' : '开始生成' }}
+            </button>
+          </div>
+        </div>
       </div>
     </n-modal>
   </div>
@@ -1144,11 +1778,223 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: clamp(190px, 34vh, 300px);
+  overflow-y: auto;
+  padding-right: 4px;
+  flex: 1 1 auto;
+  min-height: 80px;
+}
+.am-crop-export-list::-webkit-scrollbar {
+  width: 6px;
+}
+.am-crop-export-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+.am-crop-export-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
 .am-crop-export-item {
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--am-bg-card);
   border: 1px solid var(--am-border);
+}
+.am-active-crop-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--am-bg-card);
+  border: 1px solid rgba(48, 209, 88, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.am-crop-history-box {
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--am-bg-card);
+  border: 1px solid var(--am-border);
+}
+.am-splat-modal-body {
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.am-splat-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 159, 10, 0.12);
+  border: 1px solid rgba(255, 159, 10, 0.28);
+  color: var(--am-orange);
+  font-size: 12px;
+}
+.am-splat-notice.warn {
+  margin-top: -2px;
+}
+.am-splat-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.am-splat-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .am-splat-preset-grid,
+  .am-splat-adv-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.am-splat-preset-card {
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--am-border);
+  background: var(--am-bg-card);
+  color: var(--am-text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.am-splat-preset-card:hover {
+  border-color: color-mix(in srgb, var(--am-accent) 55%, var(--am-border));
+  background: var(--am-bg-card-hover);
+}
+.am-splat-preset-card.active {
+  border-color: var(--am-accent);
+  background: var(--am-accent-soft);
+}
+.am-splat-preset-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.am-splat-preset-spec {
+  font-size: 10.5px;
+  color: var(--am-text-secondary);
+  line-height: 1.35;
+}
+.am-splat-preset-card.active .am-splat-preset-spec {
+  color: var(--am-accent);
+}
+.am-splat-preset-desc {
+  font-size: 11px;
+  color: var(--am-text-tertiary);
+  line-height: 1.4;
+}
+.am-splat-adv-box {
+  border-radius: 8px;
+  border: 1px solid var(--am-border);
+  background: var(--am-bg-card);
+  overflow: hidden;
+}
+.am-splat-adv-toggle {
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--am-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.am-splat-adv-toggle:hover {
+  background: var(--am-bg-card-hover);
+}
+.am-splat-chevron {
+  transition: transform 0.18s ease;
+  transform: rotate(-90deg);
+  color: var(--am-text-secondary);
+}
+.am-splat-chevron.open {
+  transform: rotate(0deg);
+}
+.am-splat-custom-chip {
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
+  font-size: 10.5px;
+  padding: 1px 7px;
+}
+.am-splat-adv-grid {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--am-divider);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.am-splat-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.am-splat-field-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--am-text-secondary);
+}
+.am-splat-field-hint {
+  font-size: 10.5px;
+  color: var(--am-text-tertiary);
+  line-height: 1.35;
+}
+.am-splat-sh-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+}
+.am-splat-sh-seg .am-seg-item {
+  padding: 4px 6px;
+  text-align: center;
+}
+.am-splat-options {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--am-border);
+  background: var(--am-bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.am-splat-option-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.am-splat-option-desc {
+  padding-left: 22px;
+  font-size: 11px;
+  color: var(--am-text-tertiary);
+}
+.am-splat-footer {
+  justify-content: space-between;
+  margin-top: 4px;
+  gap: 8px;
+}
+.am-modal-drag-header {
+  cursor: grab;
+  user-select: none;
+  width: 100%;
+  padding-right: 12px;
+}
+.am-modal-drag-header:active {
+  cursor: grabbing;
 }
 </style>

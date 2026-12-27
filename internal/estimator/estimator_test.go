@@ -371,3 +371,99 @@ func TestRecommendSplitPlanScalesWithRAMAndBalancesChunks(t *testing.T) {
 		t.Fatalf("expected dual-queue safeChunkSize (%d) <= single-queue (%d)", dualFast.SafeChunkSize, lapFast600.SafeChunkSize)
 	}
 }
+
+func TestEstimateKeepSourceMesh(t *testing.T) {
+	hw := config.HardwareProfile{
+		CPUCores:   16,
+		TotalRAMGB: 32.0,
+		HasGPU:     false,
+	}
+
+	contains := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	base := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "standard",
+	}, hw, 15, nil)
+	kept := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "standard",
+		CustomOptions: map[string]any{
+			keepSourceMeshOptionKey: true,
+		},
+	}, hw, 15, nil)
+
+	if contains(base.ExpectedOutputs, "源网格 OBJ") {
+		t.Fatalf("expected base ExpectedOutputs not to include 源网格 OBJ, got %v", base.ExpectedOutputs)
+	}
+	if !contains(kept.ExpectedOutputs, "源网格 OBJ") {
+		t.Fatalf("expected kept ExpectedOutputs to include 源网格 OBJ, got %v", kept.ExpectedOutputs)
+	}
+	if kept.DiskMinGB <= base.DiskMinGB || kept.DiskMaxGB <= base.DiskMaxGB {
+		t.Fatalf("expected keepSourceMesh to increase deliverable disk: base=%.1f~%.1f kept=%.1f~%.1f",
+			base.DiskMinGB, base.DiskMaxGB, kept.DiskMinGB, kept.DiskMaxGB)
+	}
+	if kept.MinMinutes != base.MinMinutes || kept.MaxMinutes != base.MaxMinutes {
+		t.Fatalf("expected keepSourceMesh to leave duration unchanged: base=%d~%d kept=%d~%d",
+			base.MinMinutes, base.MaxMinutes, kept.MinMinutes, kept.MaxMinutes)
+	}
+	if kept.RamPeakMinGB != base.RamPeakMinGB || kept.RamPeakMaxGB != base.RamPeakMaxGB {
+		t.Fatalf("expected keepSourceMesh to leave RAM unchanged: base=%.1f~%.1f kept=%.1f~%.1f",
+			base.RamPeakMinGB, base.RamPeakMaxGB, kept.RamPeakMinGB, kept.RamPeakMaxGB)
+	}
+	if kept.PeakDiskMinGB != base.PeakDiskMinGB || kept.PeakDiskMaxGB != base.PeakDiskMaxGB {
+		t.Fatalf("expected keepSourceMesh to leave peak disk unchanged: base=%.1f~%.1f kept=%.1f~%.1f",
+			base.PeakDiskMinGB, base.PeakDiskMaxGB, kept.PeakDiskMinGB, kept.PeakDiskMaxGB)
+	}
+	if kept.PeakDiskMinGB < kept.DiskMinGB || kept.PeakDiskMaxGB < kept.DiskMaxGB {
+		t.Fatalf("expected peak disk >= deliverable disk: disk=%.1f~%.1f peak=%.1f~%.1f",
+			kept.DiskMinGB, kept.DiskMaxGB, kept.PeakDiskMinGB, kept.PeakDiskMaxGB)
+	}
+
+	// When skip-3dmodel is true, odm_texturing is not produced so neither output label nor extra disk applies.
+	skipBase := Estimate(Input{
+		PhotoCount:    463,
+		Preset:        "standard",
+		CustomOptions: map[string]any{"skip-3dmodel": true},
+	}, hw, 15, nil)
+	skipKept := Estimate(Input{
+		PhotoCount: 463,
+		Preset:     "standard",
+		CustomOptions: map[string]any{
+			"skip-3dmodel":          true,
+			keepSourceMeshOptionKey: true,
+		},
+	}, hw, 15, nil)
+	if contains(skipKept.ExpectedOutputs, "源网格 OBJ") {
+		t.Fatalf("expected skip-3dmodel to suppress 源网格 OBJ output, got %v", skipKept.ExpectedOutputs)
+	}
+	if skipKept.DiskMinGB != skipBase.DiskMinGB || skipKept.DiskMaxGB != skipBase.DiskMaxGB {
+		t.Fatalf("expected skip-3dmodel to keep disk unchanged: base=%.1f~%.1f kept=%.1f~%.1f",
+			skipBase.DiskMinGB, skipBase.DiskMaxGB, skipKept.DiskMinGB, skipKept.DiskMaxGB)
+	}
+
+	// Extreme deliverable-dominated config must preserve peakDisk >= deliverableDisk invariants.
+	extreme := Estimate(Input{
+		PhotoCount: 1000,
+		Preset:     "fine",
+		CustomOptions: map[string]any{
+			"pc-quality":                "ultra",
+			"3d-tiles-max-texture-size": 4096,
+			"orthophoto-resolution":     1,
+			"mesh-size":                 1500000,
+			"split":                     250,
+			keepSourceMeshOptionKey:     true,
+		},
+	}, hw, 15, nil)
+	if extreme.PeakDiskMinGB < extreme.DiskMinGB || extreme.PeakDiskMaxGB < extreme.DiskMaxGB {
+		t.Fatalf("expected extreme peak disk >= deliverable disk: disk=%.1f~%.1f peak=%.1f~%.1f",
+			extreme.DiskMinGB, extreme.DiskMaxGB, extreme.PeakDiskMinGB, extreme.PeakDiskMaxGB)
+	}
+}

@@ -10,6 +10,7 @@ export {
 export {
     AppOverview,
     BoundaryParseResult,
+    CropExportHistoryEntry,
     CropExportItemStatus,
     CropExportPlan,
     CropExportResult,

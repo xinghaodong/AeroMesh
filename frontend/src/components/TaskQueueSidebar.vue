@@ -37,6 +37,16 @@ function artifactSummary(task) {
   ].filter(Boolean).join('/')
 }
 
+function cropShortLabel(task) {
+  const dir = task?.activeCropDir
+  if (!dir) return ''
+  const uuid = task?.nodeUuid || ''
+  if (uuid && dir.startsWith(`${uuid}-`)) {
+    return dir.slice(uuid.length + 1)
+  }
+  return dir
+}
+
 function metaSummary(task) {
   const parts = [stateMeta(task).label]
   if (task.imagesCount > 0) parts.push(`${task.imagesCount} 张`)
@@ -68,7 +78,16 @@ function metaSummary(task) {
       >
         <div class="am-sidebar-item-top">
           <span class="am-item-name" :title="item.name">{{ item.name }}</span>
-          <span class="am-dot" :style="{ backgroundColor: stateMeta(item).dot }"></span>
+          <div class="am-sidebar-item-right">
+            <span
+              v-if="cropShortLabel(item)"
+              class="am-sidebar-crop-badge"
+              :title="`已应用裁剪副本：${cropShortLabel(item)}`"
+            >
+              已切
+            </span>
+            <span class="am-dot" :style="{ backgroundColor: stateMeta(item).dot }"></span>
+          </div>
         </div>
         <div class="am-sidebar-item-sub" :title="metaSummary(item)">
           {{ metaSummary(item) }}
@@ -81,3 +100,22 @@ function metaSummary(task) {
     </div>
   </aside>
 </template>
+
+<style scoped>
+.am-sidebar-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.am-sidebar-crop-badge {
+  font-size: 10px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(48, 209, 88, 0.14);
+  color: var(--am-green);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+</style>

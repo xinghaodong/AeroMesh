@@ -1,10 +1,35 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { darkTheme, zhCN } from 'naive-ui'
-import { CubeOutline, LocateOutline } from '@vicons/ionicons5'
+import {
+  ArrowRedoOutline,
+  ArrowUndoOutline,
+  CheckmarkOutline,
+  ChevronDownOutline,
+  CloseOutline,
+  CompassOutline,
+  CreateOutline,
+  CubeOutline,
+  CutOutline,
+  DownloadOutline,
+  EyeOffOutline,
+  EyeOutline,
+  HelpCircleOutline,
+  LayersOutline,
+  LocateOutline,
+  LockClosedOutline,
+  NavigateOutline,
+  OptionsOutline,
+  SaveOutline,
+  ScanOutline,
+  ShapesOutline,
+  SquareOutline,
+  TrashOutline
+} from '@vicons/ionicons5'
 import { APP_FONT_FAMILY } from '../theme/fonts'
 import {
   buildBoundaryGeoJSON,
+  computeBoxCornersWC,
   computeEnuFrame,
   convexHull2D,
   ensureCCW2D,
@@ -12,9 +37,16 @@ import {
   isConvexPolygon2D,
   useCropDrawing
 } from './useCropDrawing'
+import {
+  createMeshObbCutController,
+  createSplatClipController,
+  MAX_OBB_BOXES,
+  MAX_PRISMS
+} from './obbCutShader'
 
 const ION_TOKEN_STORAGE_KEY = 'aeromesh_cesium_ion_token'
 
+// ── 全部响应式状态集中在顶部声明（避免任何 immediate watcher 触发 TDZ） ──
 const loading = ref(true)
 const statusText = ref('初始化中...')
 const statusError = ref(false)
@@ -32,7 +64,7 @@ const snapOffset = ref(null)
 const showTokenModal = ref(false)
 const tokenInput = ref('')
 
-// 多线框裁剪状态（支持 Mesh/Globe 原生 ClippingPolygonCollection、Splat CustomShader、PointCloud ClippingPlaneCollection）
+const isRawPreview = ref(new URLSearchParams(window.location.search).get('raw') === '1')
 const showCropPanel = ref(false)
 const cropTargets = reactive({
   mesh: true,
@@ -48,16 +80,35 @@ const cropSaving = ref(false)
 const cropSavedExists = ref(false)
 const editingShapeId = ref(null)
 const editingShapeName = ref('')
+const inspectorName = ref('')
+const customElevateStep = ref(5)
+const inspectorYawDeg = ref(0)
+const inspectorLenM = ref(10)
+const inspectorWidM = ref(10)
+const inspectorZMin = ref(0)
+const inspectorZMax = ref(8)
+const ctxMenu = reactive({
+  show: false,
+  x: 0,
+  y: 0,
+  shapeId: null,
+  shapeName: '',
+  nodeIndex: null,
+  isNode: false,
+  canDeleteNode: false
+})
 
 const sseOptions = [
-  { label: '精细 (8)', value: 8 },
-  { label: '标准 (16)', value: 16 },
-  { label: '流畅 (24)', value: 24 }
+  { label: '精细 (8)', key: 8, value: 8 },
+  { label: '标准 (16)', key: 16, value: 16 },
+  { label: '流畅 (24)', key: 24, value: 24 }
 ]
 const sseIndex = ref(1)
 
 const containerRef = ref(null)
 const orbitMode = ref(false)
+
+// ── 非响应式 Cesium 实例与渲染状态 ──
 let viewer = null
 let meshTileset = null
 let pcTileset = null
@@ -69,16 +120,7 @@ let satelliteLayer = null
 let worldTerrainProvider = null
 let terrainBounds = null
 
-// 裁剪内部渲染状态
 let cropEnuOriginWC = null
-let cropEastWC = null
-let cropNorthWC = null
-let cropUpWC = null
-let cropSplatShader = null
-let cropSplatSignature = ''
-let cropPreRenderRemove = null
-
-// 轨道相机状态：无论 globe 是否隐藏，都围绕目标中心丝滑旋转/缩放/平移
 let orbitTarget = null
 let orbitHeading = 0.0
 let orbitPitch = -0.35
@@ -91,7 +133,10 @@ const themeOverrides = computed(() => ({
   common: {
     fontFamily: APP_FONT_FAMILY,
     primaryColor: '#0A84FF',
-    borderRadius: '8px'
+    primaryColorHover: '#3399FF',
+    primaryColorPressed: '#006EE6',
+    borderRadius: '8px',
+    borderRadiusSmall: '6px'
   }
 }))
 
@@ -109,26 +154,186 @@ function getReferenceCenter() {
   return { center: bs.center, radius: bs.radius || 100 }
 }
 
+const meshObbController = createMeshObbCutController(
+  () => viewer,
+  () => window.Cesium
+)
+const splatClipController = createSplatClipController(
+  () => viewer,
+  () => window.Cesium
+)
+
 const cropDrawing = useCropDrawing(() => viewer, {
   getCesium: () => window.Cesium,
   getReferenceCenter,
   onChange: () => {
+    syncInspectorFields()
     applyAllLayerClips()
   },
   onStatus: (msg, isErr) => {
     statusError.value = Boolean(isErr)
     statusText.value = msg
+  },
+  onContextMenu: (info) => {
+    if (!info?.show || isRawPreview.value) {
+      ctxMenu.show = false
+      return
+    }
+    ctxMenu.shapeId = info.shapeId
+    ctxMenu.shapeName = info.shapeName || ''
+    ctxMenu.nodeIndex = info.nodeIndex
+    ctxMenu.isNode = Boolean(info.isNode)
+    ctxMenu.canDeleteNode = Boolean(info.canDeleteNode)
+    ctxMenu.x = info.x
+    ctxMenu.y = info.y
+    ctxMenu.show = true
   }
 })
 
-const cropShapes = cropDrawing.shapes
-const cropActive = computed(() => cropShapes.value.some((s) => s.visible !== false && s.positions?.length >= 3))
-const canExportBoundary = computed(() => {
-  const sel = cropDrawing.selectedShape.value
-  if (sel && sel.mode === 'keep_inside' && sel.positions?.length >= 3) return true
-  return cropShapes.value.some((s) => s.mode === 'keep_inside' && s.positions?.length >= 3)
+const ctxMenuOptions = computed(() => {
+  const opts = []
+  if (ctxMenu.isNode) {
+    opts.push({
+      label: '删除该顶点',
+      key: 'delete-node',
+      disabled: !ctxMenu.canDeleteNode
+    })
+  }
+  opts.push({
+    label: `删除「${ctxMenu.shapeName || '该裁剪框'}」`,
+    key: 'delete-shape',
+    props: { style: 'color: #ff6961' }
+  })
+  return opts
 })
 
+function onSelectCtxMenu(key) {
+  const sid = ctxMenu.shapeId
+  const nIdx = ctxMenu.nodeIndex
+  ctxMenu.show = false
+  if (!sid) return
+  if (key === 'delete-node' && nIdx !== null && nIdx !== undefined) {
+    cropDrawing.removeNode(sid, nIdx)
+  } else if (key === 'delete-shape') {
+    cropDrawing.deleteShape(sid)
+  }
+}
+
+const cropShapes = cropDrawing.shapes
+const selectedShape = cropDrawing.selectedShape
+const cropActive = computed(() =>
+  cropShapes.value.some((s) => s.visible !== false && (s.spatial ? Boolean(s.box) || s.positions?.length >= 3 : s.positions?.length >= 3))
+)
+const hasVisibleSpatialBoxes = computed(() =>
+  cropShapes.value.some((s) => s.visible !== false && s.spatial && (Boolean(s.box) || s.positions?.length >= 3))
+)
+const canExportBoundary = computed(() => {
+  const sel = selectedShape.value
+  if (sel && !sel.spatial && sel.mode === 'keep_inside' && sel.positions?.length >= 3) return true
+  return cropShapes.value.some((s) => !s.spatial && s.mode === 'keep_inside' && s.positions?.length >= 3)
+})
+
+const selectedGroundHeight = computed(() => {
+  const s = selectedShape.value
+  if (!s) return 0
+  return cropDrawing.getGroundReferenceHeight(s)
+})
+
+const selectedAglBottom = computed(() => {
+  const s = selectedShape.value
+  if (!s?.spatial || !Array.isArray(s.zRange)) return 0
+  return s.zRange[0] - selectedGroundHeight.value
+})
+
+const selectedAglTop = computed(() => {
+  const s = selectedShape.value
+  if (!s?.spatial || !Array.isArray(s.zRange)) return 0
+  return s.zRange[1] - selectedGroundHeight.value
+})
+
+const splatZRangeModel = computed({
+  get: () => [cropZMin.value, cropZMax.value],
+  set: (val) => {
+    if (!Array.isArray(val) || val.length !== 2) return
+    cropZMin.value = Math.min(Number(val[0]), Number(val[1]))
+    cropZMax.value = Math.max(Number(val[0]), Number(val[1]))
+    splatClipController.updateZRange(cropZMin.value, cropZMax.value)
+    viewer?.scene?.requestRender()
+  }
+})
+
+const drawModeModel = computed({
+  get: () => cropDrawing.nextDrawMode.value,
+  set: (val) => {
+    cropDrawing.nextDrawMode.value = val
+  }
+})
+
+const sseDropdownOptions = computed(() =>
+  sseOptions.map((item) => ({
+    label: item.label,
+    key: item.key
+  }))
+)
+
+const exportDropdownOptions = computed(() => [
+  {
+    label: '导出 boundary GeoJSON',
+    key: 'boundary',
+    disabled: !canExportBoundary.value
+  },
+  {
+    label: '导出 clip.json',
+    key: 'clip',
+    disabled: cropShapes.value.length === 0
+  }
+])
+
+const statusTagType = computed(() => {
+  if (statusError.value) return 'error'
+  if (isRawPreview.value) return 'warning'
+  if (cropSavedExists.value) return 'success'
+  return 'default'
+})
+
+const statusTagText = computed(() => {
+  if (statusError.value) return '异常'
+  if (isRawPreview.value) return '只读副本'
+  if (cropSavedExists.value) return '已保存'
+  return '未保存'
+})
+
+const elevatePresets = [-10, -2, -1, 1, 2, 10]
+
+function syncInspectorFields() {
+  const s = selectedShape.value
+  if (!s) {
+    inspectorName.value = ''
+    return
+  }
+  inspectorName.value = s.name || ''
+  if (s.spatial && Array.isArray(s.zRange)) {
+    inspectorZMin.value = Number(s.zRange[0].toFixed(2))
+    inspectorZMax.value = Number(s.zRange[1].toFixed(2))
+    if (s.box) {
+      const he = Number(s.box.halfExtents?.[0] ?? 5)
+      const hn = Number(s.box.halfExtents?.[1] ?? 5)
+      inspectorLenM.value = Number((he * 2).toFixed(2))
+      inspectorWidM.value = Number((hn * 2).toFixed(2))
+      inspectorYawDeg.value = Math.round(((s.box.yawRad || 0) * 180) / Math.PI)
+    }
+  }
+}
+
+watch(
+  () => selectedShape.value?.id,
+  () => {
+    syncInspectorFields()
+  },
+  { immediate: true }
+)
+
+// ── 资源加载 ──
 function loadStylesheet(href) {
   return new Promise((resolve, reject) => {
     const link = document.createElement('link')
@@ -150,6 +355,7 @@ function loadScript(src) {
   })
 }
 
+// ── 相机与轨道控制 ──
 function applyOrbitCamera() {
   if (!viewer || !window.Cesium || !orbitTarget) return
   const Cesium = window.Cesium
@@ -168,10 +374,13 @@ function setOrbitMode(enabled) {
   ctrl.enableTilt = !enabled
   ctrl.enableLook = !enabled
   if (enabled) {
-    const activeTs = (meshTileset && showMesh.value) ? meshTileset
-      : (splatTileset && showSplat.value) ? splatTileset
-      : (pcTileset && showPointCloud.value) ? pcTileset
-      : null
+    const activeTs = meshTileset && showMesh.value
+      ? meshTileset
+      : splatTileset && showSplat.value
+        ? splatTileset
+        : pcTileset && showPointCloud.value
+          ? pcTileset
+          : null
     if (activeTs?.boundingSphere?.center) {
       orbitTarget = activeTs.boundingSphere.center.clone()
       orbitRange = Math.max(1.0, (activeTs.boundingSphere.radius || 80) * 1.8)
@@ -281,26 +490,60 @@ function focusTarget(ts, rangeMultiplier = 2.0) {
   viewer.zoomTo(ts, new Cesium.HeadingPitchRange(0.0, Cesium.Math.toRadians(-35), radius * rangeMultiplier))
 }
 
+function focusShape(shape) {
+  if (!viewer || !window.Cesium || !shape) return
+  const Cesium = window.Cesium
+  let pts = []
+  if (shape.spatial && shape.box) {
+    const corners = computeBoxCornersWC(shape.box, Cesium)
+    if (corners) pts = [...corners.bottom, ...corners.top]
+  } else if (Array.isArray(shape.positions)) {
+    pts = shape.positions
+  }
+  if (pts.length === 0) return
+  const bs = Cesium.BoundingSphere.fromPoints(pts)
+  const radius = Math.max(8, (bs.radius || 10) * 2.8)
+  if (orbitMode.value) {
+    orbitTarget = Cesium.Cartesian3.clone(bs.center)
+    orbitRange = radius
+    applyOrbitCamera()
+  } else {
+    viewer.camera.flyToBoundingSphere(bs, {
+      offset: new Cesium.HeadingPitchRange(0.0, Cesium.Math.toRadians(-35), radius),
+      duration: 0.65
+    })
+  }
+  cropDrawing.selectShape(shape.id)
+}
+
+// ── 图层与地形控制 ──
 function syncDepthTest() {
   if (!viewer) return
   if (terrainMode.value === 'global') {
     depthTestOn.value = true
   } else {
-    // 同源本地 DTM/DSM 与倾斜网格共面时关闭深度测试，避免 z-fighting
     depthTestOn.value = terrainMode.value !== 'none' && !showMesh.value
   }
   viewer.scene.globe.depthTestAgainstTerrain = depthTestOn.value
 }
 
-function toggleDepthTest() {
+function setDepthTest(enabled) {
   if (!viewer) return
-  depthTestOn.value = !depthTestOn.value
+  depthTestOn.value = Boolean(enabled)
   viewer.scene.globe.depthTestAgainstTerrain = depthTestOn.value
+}
+
+function syncFlatGroundMode() {
+  const has3D = showMesh.value || showPointCloud.value || showSplat.value
+  const terrainOn = terrainMode.value !== 'none'
+  const flatGround = !has3D && (showOrtho.value || showSatellite.value || terrainOn)
+  cropDrawing.setFlatGroundMode(flatGround, terrainOn)
 }
 
 function syncGlobeVisibility() {
   if (!viewer) return
   viewer.scene.globe.show = terrainMode.value !== 'none' || showOrtho.value || showSatellite.value
+  syncFlatGroundMode()
 }
 
 function getSavedIonToken() {
@@ -314,10 +557,10 @@ function getSavedIonToken() {
   return (import.meta.env.VITE_CESIUM_ION_TOKEN || '').trim()
 }
 
-function toggleSatellite() {
+function setSatelliteVisible(visible) {
   if (!viewer || !window.Cesium) return
   const Cesium = window.Cesium
-  if (!satelliteLayer) {
+  if (!satelliteLayer && visible) {
     satelliteLayer = viewer.imageryLayers.addImageryProvider(
       new Cesium.UrlTemplateImageryProvider({
         url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -326,16 +569,9 @@ function toggleSatellite() {
       }),
       0
     )
-    satelliteLayer.show = true
-    showSatellite.value = true
-    syncGlobeVisibility()
-    applyAllLayerClips()
-    statusError.value = false
-    statusText.value = '已开启卫星底图 (Esri)'
-    return
   }
-  showSatellite.value = !showSatellite.value
-  satelliteLayer.show = showSatellite.value
+  showSatellite.value = Boolean(visible)
+  if (satelliteLayer) satelliteLayer.show = showSatellite.value
   syncGlobeVisibility()
   applyAllLayerClips()
   statusError.value = false
@@ -406,7 +642,7 @@ async function enableGlobalTerrainWithToken(token) {
     viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#0d1b2e')
     viewer.scene.globe.maximumScreenSpaceError = 2
     if (!showSatellite.value && !showOrtho.value) {
-      toggleSatellite()
+      setSatelliteVisible(true)
     }
     terrainMode.value = 'global'
     syncGlobeVisibility()
@@ -434,612 +670,26 @@ function clearSavedIonToken() {
   } catch {}
 }
 
-// ---------- 四图层多线框裁剪核心逻辑 ----------
-
-function pointInPoly2D(pt, poly) {
-  const [px, py] = pt
-  let inside = false
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i]
-    const [xj, yj] = poly[j]
-    const intersect = ((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi)
-    if (intersect) inside = !inside
-  }
-  return inside
-}
-
-function initCropZBounds() {
-  const refTs = getActiveCropTileset()
-  const r = Math.max(20, Math.min(refTs?.boundingSphere?.radius || 60, 400))
-  cropZBound.value = { min: Math.round(-r * 1.4), max: Math.round(r * 1.4) }
-  cropZMin.value = Math.round(-r * 1.2)
-  cropZMax.value = Math.round(r * 1.2)
-}
-
-function buildClippingPolygonCollectionForShapes(keepShapes, cutShapes, Cesium, warnings, layerLabel) {
-  if (keepShapes.length === 0 && cutShapes.length === 0) return undefined
-
-  // 仅保留框：inverse = true（框外裁掉，保留所有保留框并集）
-  if (keepShapes.length > 0 && cutShapes.length === 0) {
-    return new Cesium.ClippingPolygonCollection({
-      polygons: keepShapes.map((s) => new Cesium.ClippingPolygon({ positions: s.positions })),
-      inverse: true
-    })
-  }
-
-  // 仅挖洞框：inverse = false（挖掉所有挖洞框并集）
-  if (keepShapes.length === 0 && cutShapes.length > 0) {
-    return new Cesium.ClippingPolygonCollection({
-      polygons: cutShapes.map((s) => new Cesium.ClippingPolygon({ positions: s.positions })),
-      inverse: false
-    })
-  }
-
-  // 混合模式（保留外框 + 挖洞内框）：利用 Cesium 1.148.1 原生 ClippingPolygon holes 精确挖洞
-  const keepEntries = keepShapes.map((s) => {
-    const frame = computeEnuFrame(s.positions, Cesium)
-    return { shape: s, frame, holes: [] }
-  })
-
-  const unnestedNames = []
-  for (const cut of cutShapes) {
-    let attached = false
-    for (const entry of keepEntries) {
-      if (!entry.frame) continue
-      const cutEnuPts = cut.positions.map((p) => {
-        const local = Cesium.Matrix4.multiplyByPoint(entry.frame.fixedToEnu, p, new Cesium.Cartesian3())
-        return [local.x, local.y]
-      })
-      if (cutEnuPts.every((pt) => pointInPoly2D(pt, entry.frame.enuPts))) {
-        entry.holes.push(cut.positions)
-        attached = true
-        break
-      }
-    }
-    if (!attached) {
-      unnestedNames.push(cut.name)
-    }
-  }
-
-  if (unnestedNames.length > 0) {
-    warnings.push(
-      `${layerLabel}混合「保留外框 + 挖洞内框」时，原生 ClippingPolygon 要求挖洞框完全位于保留框内；未嵌套框（${unnestedNames.join('、')}）仅在高斯泼溅中生效。`
-    )
-  }
-
-  return new Cesium.ClippingPolygonCollection({
-    polygons: keepEntries.map(
-      (entry) =>
-        new Cesium.ClippingPolygon({
-          positions: entry.shape.positions,
-          holes: entry.holes.length > 0 ? entry.holes : undefined
-        })
-    ),
-    inverse: true
-  })
-}
-
-function buildPointCloudClippingPlanes(activeShapes, Cesium, warnings) {
-  if (!pcTileset || activeShapes.length === 0) return undefined
-  const keepShapes = activeShapes.filter((s) => s.mode === 'keep_inside')
-  const cutShapes = activeShapes.filter((s) => s.mode === 'cut_inside')
-
-  if (activeShapes.length > 1) {
-    const primary = keepShapes[0] || cutShapes[0]
-    warnings.push(
-      `点云原生 ClippingPlane 仅支持单个凸区域，当前已按「${primary.name}」近似（多线框组合在高斯泼溅与倾斜模型中完整生效）。`
-    )
-  }
-
-  const primary = keepShapes[0] || cutShapes[0]
-  const frame = computeEnuFrame(primary.positions, Cesium)
-  if (!frame) return undefined
-
-  let poly2D = ensureCCW2D(frame.enuPts)
-  if (!isConvexPolygon2D(poly2D)) {
-    poly2D = convexHull2D(poly2D)
-    warnings.push(`点云仅支持凸多边形裁剪面，凹多边形「${primary.name}」已按凸包近似。`)
-  }
-  if (poly2D.length < 3) return undefined
-  // Cesium 1.148.1 点云上限 34 个裁剪面
-  const maxPlanes = 34
-  if (poly2D.length > maxPlanes) {
-    warnings.push(`点云裁剪面数量上限为 ${maxPlanes}，超出顶点已被截断。`)
-    poly2D = poly2D.slice(0, maxPlanes)
-  }
-
-  const isKeep = primary.mode === 'keep_inside'
-  const planes = []
-  for (let i = 0; i < poly2D.length; i++) {
-    const a = poly2D[i]
-    const b = poly2D[(i + 1) % poly2D.length]
-    const dx = b[0] - a[0]
-    const dy = b[1] - a[1]
-    const len = Math.hypot(dx, dy)
-    if (len < 1e-6) continue
-    // CCW 边：左法向 (-dy, dx) 指向多边形内部，右法向 (dy, -dx) 指向外部
-    const nx = isKeep ? -dy / len : dy / len
-    const ny = isKeep ? dx / len : -dx / len
-    const distance = -(nx * a[0] + ny * a[1])
-    planes.push(new Cesium.ClippingPlane(new Cesium.Cartesian3(nx, ny, 0), distance))
-  }
-
-  if (planes.length < 3) return undefined
-
-  const originMatrix = pcTileset.clippingPlanesOriginMatrix || Cesium.Matrix4.IDENTITY
-  const invOrigin = Cesium.Matrix4.inverseTransformation(originMatrix, new Cesium.Matrix4())
-  const modelMatrix = Cesium.Matrix4.multiply(invOrigin, frame.enuToFixed, new Cesium.Matrix4())
-
-  return new Cesium.ClippingPlaneCollection({
-    planes,
-    modelMatrix,
-    unionClippingRegions: isKeep
-  })
-}
-
-function updateSharedEnuBasis(activeShapes, Cesium) {
-  const allPts = []
-  for (const s of activeShapes) {
-    for (const p of s.positions) allPts.push(p)
-  }
-  if (allPts.length === 0) {
-    cropEnuOriginWC = null
-    cropEastWC = null
-    cropNorthWC = null
-    cropUpWC = null
-    return null
-  }
-  const frame = computeEnuFrame(allPts, Cesium)
-  if (!frame) return null
-  cropEnuOriginWC = frame.originWC
-  cropEastWC = frame.eastWC
-  cropNorthWC = frame.northWC
-  cropUpWC = frame.upWC
-  return frame
-}
-
-function syncSplatCropUniforms() {
-  if (!viewer || !window.Cesium || !cropSplatShader || !cropEnuOriginWC) return
-  const Cesium = window.Cesium
-  const vm = viewer.camera.viewMatrix
-  const originEC = Cesium.Matrix4.multiplyByPoint(vm, cropEnuOriginWC, new Cesium.Cartesian3())
-  const eastEC4 = Cesium.Matrix4.multiplyByVector(vm, cropEastWC, new Cesium.Cartesian4())
-  const northEC4 = Cesium.Matrix4.multiplyByVector(vm, cropNorthWC, new Cesium.Cartesian4())
-  const upEC4 = Cesium.Matrix4.multiplyByVector(vm, cropUpWC, new Cesium.Cartesian4())
-  cropSplatShader.setUniform('u_originEC', originEC)
-  cropSplatShader.setUniform('u_eastEC', new Cesium.Cartesian3(eastEC4.x, eastEC4.y, eastEC4.z))
-  cropSplatShader.setUniform('u_northEC', new Cesium.Cartesian3(northEC4.x, northEC4.y, northEC4.z))
-  cropSplatShader.setUniform('u_upEC', new Cesium.Cartesian3(upEC4.x, upEC4.y, upEC4.z))
-  cropSplatShader.setUniform('u_zMin', Number(cropZMin.value))
-  cropSplatShader.setUniform('u_zMax', Number(cropZMax.value))
-}
-
-function buildMultiPolySplatShader(keepPolys, cutPolys, Cesium) {
-  const fnBlocks = []
-  const keepChecks = []
-  const cutChecks = []
-  let idx = 0
-
-  const addPolyFn = (enuPts) => {
-    const fnName = `amInPoly_${idx++}`
-    const n = enuPts.length
-    const vecDecls = enuPts.map(([e, no]) => `vec2(${e.toFixed(4)}, ${no.toFixed(4)})`).join(', ')
-    fnBlocks.push(`
-      bool ${fnName}(vec2 p) {
-        vec2 poly[${n}] = vec2[${n}](${vecDecls});
-        bool inside = false;
-        int j = ${n - 1};
-        for (int i = 0; i < ${n}; i++) {
-          vec2 pi = poly[i];
-          vec2 pj = poly[j];
-          bool cond = ((pi.y > p.y) != (pj.y > p.y)) &&
-            (p.x < (pj.x - pi.x) * (p.y - pi.y) / (pj.y - pi.y + 1e-6) + pi.x);
-          if (cond) inside = !inside;
-          j = i;
-        }
-        return inside;
-      }
-    `)
-    return fnName
-  }
-
-  for (const poly of keepPolys) {
-    keepChecks.push(`${addPolyFn(poly)}(p)`)
-  }
-  for (const poly of cutPolys) {
-    cutChecks.push(`${addPolyFn(poly)}(p)`)
-  }
-
-  const baseKeepExpr = keepChecks.length > 0 ? `(${keepChecks.join(' || ')})` : 'true'
-  const cutExpr = cutChecks.length > 0 ? `(${cutChecks.join(' || ')})` : 'false'
-
-  const frag = `
-    ${fnBlocks.join('\n')}
-    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
-      vec3 d = fsInput.attributes.positionEC - u_originEC;
-      float e = dot(d, u_eastEC);
-      float n = dot(d, u_northEC);
-      float u = dot(d, u_upEC);
-      vec2 p = vec2(e, n);
-      bool baseKeep = ${baseKeepExpr};
-      bool cutOut = ${cutExpr};
-      bool inZ = (u >= u_zMin && u <= u_zMax);
-      if (!(baseKeep && !cutOut && inZ)) {
-        material.alpha = 0.0;
-      }
-    }
-  `
-
-  return new Cesium.CustomShader({
-    mode: Cesium.CustomShaderMode.MODIFY_MATERIAL,
-    fragmentShaderText: frag,
-    uniforms: {
-      u_originEC: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3() },
-      u_eastEC: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(1, 0, 0) },
-      u_northEC: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(0, 1, 0) },
-      u_upEC: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(0, 0, 1) },
-      u_zMin: { type: Cesium.UniformType.FLOAT, value: Number(cropZMin.value) },
-      u_zMax: { type: Cesium.UniformType.FLOAT, value: Number(cropZMax.value) }
-    }
-  })
-}
-
-function clearSplatShader() {
-  if (cropPreRenderRemove) {
-    cropPreRenderRemove()
-    cropPreRenderRemove = null
-  }
-  cropSplatShader = null
-  cropSplatSignature = ''
-  if (splatTileset) {
-    splatTileset.customShader = undefined
-  }
-}
-
-function applyAllLayerClips() {
-  if (!viewer || !window.Cesium) return
-  const Cesium = window.Cesium
-  const activeShapes = cropShapes.value.filter((s) => s.visible !== false && s.positions?.length >= 3)
-  const keepShapes = activeShapes.filter((s) => s.mode === 'keep_inside')
-  const cutShapes = activeShapes.filter((s) => s.mode === 'cut_inside')
-  const warnings = []
-
-  // 1. 倾斜模型 Cesium3DTileset：原生 ClippingPolygonCollection（支持多边形与 holes）
-  if (meshTileset) {
-    if (cropTargets.mesh && activeShapes.length > 0) {
-      if (Cesium.ClippingPolygonCollection.isSupported(viewer.scene)) {
-        meshTileset.clippingPolygons = buildClippingPolygonCollectionForShapes(
-          keepShapes,
-          cutShapes,
-          Cesium,
-          warnings,
-          '倾斜模型'
-        )
-      } else {
-        warnings.push('当前 WebGL 环境不支持倾斜模型原生 ClippingPolygon。')
-      }
-    } else {
-      meshTileset.clippingPolygons = undefined
-    }
-  }
-
-  // 2. 地形 Globe：原生 globe.clippingPolygons
-  if (viewer.scene?.globe) {
-    if (cropTargets.terrain && activeShapes.length > 0 && viewer.scene.globe.show) {
-      if (Cesium.ClippingPolygonCollection.isSupported(viewer.scene)) {
-        viewer.scene.globe.clippingPolygons = buildClippingPolygonCollectionForShapes(
-          keepShapes,
-          cutShapes,
-          Cesium,
-          warnings,
-          '地形'
-        )
-      }
-    } else {
-      viewer.scene.globe.clippingPolygons = undefined
-    }
-  }
-
-  // 3. 点云 PointCloud：原生 ClippingPlaneCollection（仅支持单个凸包区域）
-  if (pcTileset) {
-    if (cropTargets.pointCloud && activeShapes.length > 0) {
-      pcTileset.clippingPlanes = buildPointCloudClippingPlanes(activeShapes, Cesium, warnings)
-    } else {
-      pcTileset.clippingPlanes = undefined
-    }
-  }
-
-  // 4. 高斯泼溅 GaussianSplatPrimitive：CustomShader 眼坐标高精度 + 多线框组合 + 高度上下限
-  if (splatTileset) {
-    if (cropTargets.splat && activeShapes.length > 0) {
-      const frame = updateSharedEnuBasis(activeShapes, Cesium)
-      if (frame) {
-        const toEnuPts = (s) =>
-          s.positions.map((p) => {
-            const local = Cesium.Matrix4.multiplyByPoint(frame.fixedToEnu, p, new Cesium.Cartesian3())
-            return [local.x, local.y]
-          })
-        const keepEnu = keepShapes.map(toEnuPts)
-        const cutEnu = cutShapes.map(toEnuPts)
-        const sig = JSON.stringify({
-          o: [frame.originWC.x.toFixed(2), frame.originWC.y.toFixed(2), frame.originWC.z.toFixed(2)],
-          k: keepEnu.map((p) => p.map(([x, y]) => [x.toFixed(3), y.toFixed(3)])),
-          c: cutEnu.map((p) => p.map(([x, y]) => [x.toFixed(3), y.toFixed(3)]))
-        })
-        if (sig !== cropSplatSignature || !cropSplatShader) {
-          cropSplatSignature = sig
-          cropSplatShader = buildMultiPolySplatShader(keepEnu, cutEnu, Cesium)
-          splatTileset.customShader = cropSplatShader
-        }
-        syncSplatCropUniforms()
-        if (!cropPreRenderRemove) {
-          cropPreRenderRemove = viewer.scene.preRender.addEventListener(() => {
-            syncSplatCropUniforms()
-          })
-        }
-      }
-    } else {
-      clearSplatShader()
-    }
-  } else {
-    updateSharedEnuBasis(activeShapes, Cesium)
-  }
-
-  // 去重警告信息
-  cropWarnings.value = [...new Set(warnings)]
-  viewer.scene.requestRender()
-}
-
-function updateCropHeights() {
-  if (cropZMin.value > cropZMax.value) {
-    const tmp = cropZMin.value
-    cropZMin.value = cropZMax.value
-    cropZMax.value = tmp
-  }
-  syncSplatCropUniforms()
-  viewer?.scene?.requestRender()
-}
-
-function toggleCropPanel() {
-  showCropPanel.value = !showCropPanel.value
-  if (!showCropPanel.value) {
-    cropDrawing.stopDrawing(true)
-  }
-}
-
-function startRenameShape(shape) {
-  editingShapeId.value = shape.id
-  editingShapeName.value = shape.name
-}
-
-function commitRenameShape(shape) {
-  if (editingShapeId.value === shape.id) {
-    cropDrawing.renameShape(shape.id, editingShapeName.value)
-  }
-  editingShapeId.value = null
-  editingShapeName.value = ''
-}
-
-function buildClipPayload() {
-  const Cesium = window.Cesium
-  const originC = cropEnuOriginWC && Cesium ? Cesium.Cartographic.fromCartesian(cropEnuOriginWC) : null
-  return {
-    version: 2,
-    uuid: meta.value?.uuid || '',
-    updatedAt: new Date().toISOString(),
-    targets: {
-      mesh: Boolean(cropTargets.mesh),
-      pointCloud: Boolean(cropTargets.pointCloud),
-      splat: Boolean(cropTargets.splat),
-      terrain: Boolean(cropTargets.terrain)
-    },
-    zRangeRelativeToOrigin: [Number(cropZMin.value), Number(cropZMax.value)],
-    originLonLatHeight: originC
-      ? [
-          Number(Cesium.Math.toDegrees(originC.longitude).toFixed(8)),
-          Number(Cesium.Math.toDegrees(originC.latitude).toFixed(8)),
-          Number((originC.height || 0).toFixed(3))
-        ]
-      : null,
-    shapes: cropDrawing.getShapesData()
-  }
-}
-
-async function loadClipFromServer() {
-  const uuid = meta.value?.uuid || ''
-  if (!uuid) return
-  try {
-    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`)
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`)
-    }
-    if (!data?.exists || !data?.clip) {
-      cropSavedExists.value = false
-      return
-    }
-    const clip = data.clip
-    cropSavedExists.value = true
-    if (clip.targets && typeof clip.targets === 'object') {
-      cropTargets.mesh = clip.targets.mesh !== false
-      cropTargets.pointCloud = clip.targets.pointCloud !== false
-      cropTargets.splat = clip.targets.splat !== false
-      cropTargets.terrain = clip.targets.terrain !== false
-    }
-    if (Array.isArray(clip.zRangeRelativeToOrigin) && clip.zRangeRelativeToOrigin.length === 2) {
-      const z0 = Number(clip.zRangeRelativeToOrigin[0])
-      const z1 = Number(clip.zRangeRelativeToOrigin[1])
-      if (Number.isFinite(z0) && Number.isFinite(z1)) {
-        cropZMin.value = Math.min(z0, z1)
-        cropZMax.value = Math.max(z0, z1)
-        cropZBound.value = {
-          min: Math.min(cropZBound.value.min, Math.floor(cropZMin.value - 10)),
-          max: Math.max(cropZBound.value.max, Math.ceil(cropZMax.value + 10))
-        }
-      }
-    }
-    if (Array.isArray(clip.shapes) && clip.shapes.length > 0) {
-      cropDrawing.loadShapesData(clip.shapes)
-      applyAllLayerClips()
-      statusError.value = false
-      statusText.value = `已自动恢复保存的裁剪线框（${clip.shapes.length} 个）`
-    }
-  } catch (err) {
-    statusError.value = true
-    statusText.value = `读取裁剪配置失败: ${err?.message || err}`
-  }
-}
-
-async function saveClipToServer() {
-  const uuid = meta.value?.uuid || ''
-  if (!uuid || cropShapes.value.length === 0) return
-  cropSaving.value = true
-  try {
-    const payload = buildClipPayload()
-    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`)
-    }
-    cropSavedExists.value = true
-    statusError.value = false
-    statusText.value = `已保存裁剪配置（${cropShapes.value.length} 个线框 · ${data.bytes || 0} B）`
-  } catch (err) {
-    statusError.value = true
-    statusText.value = `保存裁剪配置失败: ${err?.message || err}`
-  } finally {
-    cropSaving.value = false
-  }
-}
-
-async function clearAndDeleteClip() {
-  const uuid = meta.value?.uuid || ''
-  cropDrawing.clearAllShapes(false)
-  clearSplatShader()
-  if (meshTileset) meshTileset.clippingPolygons = undefined
-  if (pcTileset) pcTileset.clippingPlanes = undefined
-  if (viewer?.scene?.globe) viewer.scene.globe.clippingPolygons = undefined
-  cropWarnings.value = []
-  initCropZBounds()
-
-  if (!uuid) {
-    statusError.value = false
-    statusText.value = '已清除所有裁剪线框并还原模型'
-    return
-  }
-
-  cropSaving.value = true
-  try {
-    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`, {
-      method: 'DELETE'
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`)
-    }
-    cropSavedExists.value = false
-    statusError.value = false
-    statusText.value = data.deleted ? '已清除裁剪并删除已保存的 clip.json，模型已还原' : '已清除裁剪线框并还原模型'
-  } catch (err) {
-    statusError.value = true
-    statusText.value = `删除服务端裁剪配置失败: ${err?.message || err}`
-  } finally {
-    cropSaving.value = false
-  }
-}
-
-function downloadJsonFile(obj, filename) {
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-function exportCropJson() {
-  if (cropShapes.value.length === 0) return
-  const payload = buildClipPayload()
-  downloadJsonFile(payload, `clip-${(meta.value?.uuid || 'scene').slice(0, 8)}.json`)
-  statusError.value = false
-  statusText.value = '已导出 clip.json'
-}
-
-function exportBoundaryGeoJSON() {
-  const Cesium = window.Cesium
-  if (!Cesium) return
-  const sel = cropDrawing.selectedShape.value
-  const targetShape =
-    sel && sel.mode === 'keep_inside' && sel.positions?.length >= 3
-      ? sel
-      : cropShapes.value.find((s) => s.mode === 'keep_inside' && s.positions?.length >= 3)
-  if (!targetShape) {
-    statusError.value = true
-    statusText.value = '请先绘制或选中一个「保留框内」外框，再导出 boundary GeoJSON'
-    return
-  }
-  try {
-    const geojson = buildBoundaryGeoJSON(targetShape, Cesium)
-    downloadJsonFile(geojson, `boundary-${(meta.value?.uuid || 'task').slice(0, 8)}.geojson`)
-    statusError.value = false
-    statusText.value = `已导出「${targetShape.name}」为 boundary GeoJSON（可供新建任务重跑建模）`
-  } catch (err) {
-    statusError.value = true
-    statusText.value = err?.message || String(err)
-  }
-}
-
-function onKeyDown(e) {
-  const tag = e.target?.tagName?.toLowerCase()
-  if (tag === 'input' || tag === 'textarea') return
-
-  if (e.key === 'Escape' && cropDrawing.isDrawing.value) {
-    cropDrawing.stopDrawing(true)
-    statusError.value = false
-    statusText.value = '已取消绘制'
-    return
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && showCropPanel.value) {
-    if (cropDrawing.undo()) {
-      e.preventDefault()
-    }
-    return
-  }
-  if (e.key === 'Backspace' && cropDrawing.isDrawing.value) {
-    if (cropDrawing.undo()) {
-      e.preventDefault()
-    }
-    return
-  }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && !cropDrawing.isDrawing.value && cropDrawing.selectedNodeIndex.value !== null) {
-    if (cropDrawing.removeSelectedNode()) {
-      e.preventDefault()
-    }
-  }
-}
-
-function toggleMesh() {
+function setMeshVisible(visible) {
   if (!meshTileset) return
-  showMesh.value = !showMesh.value
+  showMesh.value = Boolean(visible)
   meshTileset.show = showMesh.value
   syncDepthTest()
+  syncFlatGroundMode()
 }
 
-function togglePointCloud() {
+function setPointCloudVisible(visible) {
   if (!pcTileset) return
-  showPointCloud.value = !showPointCloud.value
+  showPointCloud.value = Boolean(visible)
   pcTileset.show = showPointCloud.value
+  syncFlatGroundMode()
 }
 
-function toggleSplat() {
+function setSplatVisible(visible) {
   if (!splatTileset) return
-  showSplat.value = !showSplat.value
+  showSplat.value = Boolean(visible)
   splatTileset.show = showSplat.value
+  syncFlatGroundMode()
   if (showSplat.value && !showMesh.value && !showPointCloud.value) {
     focusTarget(splatTileset, 1.1)
   }
@@ -1081,9 +731,9 @@ function ensureOrthoLayer(bounds) {
   return orthoLayer
 }
 
-function toggleOrtho() {
+function setOrthoVisible(visible) {
   if (!viewer || !window.Cesium || !meta.value?.hasOrthoTiles) return
-  if (!orthoLayer) {
+  if (!orthoLayer && visible) {
     ensureOrthoLayer(terrainBounds)
     syncGlobeVisibility()
     applyAllLayerClips()
@@ -1091,8 +741,8 @@ function toggleOrtho() {
     statusText.value = '已开启正射影像 (DOM)'
     return
   }
-  showOrtho.value = !showOrtho.value
-  orthoLayer.show = showOrtho.value
+  showOrtho.value = Boolean(visible)
+  if (orthoLayer) orthoLayer.show = showOrtho.value
   syncGlobeVisibility()
   applyAllLayerClips()
 }
@@ -1110,14 +760,13 @@ function focusActive() {
   }
 }
 
-function cycleSse() {
-  sseIndex.value = (sseIndex.value + 1) % sseOptions.length
-  if (meshTileset) {
-    meshTileset.maximumScreenSpaceError = sseOptions[sseIndex.value].value
-  }
-  if (splatTileset) {
-    splatTileset.maximumScreenSpaceError = sseOptions[sseIndex.value].value
-  }
+function onSelectSse(key) {
+  const idx = sseOptions.findIndex((o) => o.key === key)
+  if (idx < 0) return
+  sseIndex.value = idx
+  const val = sseOptions[idx].value
+  if (meshTileset) meshTileset.maximumScreenSpaceError = val
+  if (splatTileset) splatTileset.maximumScreenSpaceError = val
 }
 
 async function setTerrainMode(mode) {
@@ -1133,7 +782,7 @@ async function setTerrainMode(mode) {
       syncDepthTest()
       applyAllLayerClips()
       statusError.value = false
-      statusText.value = (showOrtho.value || showSatellite.value) ? '已关闭地形（保留底图）' : '已关闭地形叠加'
+      statusText.value = showOrtho.value || showSatellite.value ? '已关闭地形（保留底图）' : '已关闭地形叠加'
       return
     }
     if (mode === 'global') {
@@ -1172,6 +821,632 @@ async function setTerrainMode(mode) {
   }
 }
 
+// ── 四图层混合裁剪（平面 ClippingPolygonCollection + 空间 64-OBB CustomShader 共存） ──
+function pointInPoly2D(pt, poly) {
+  const [px, py] = pt
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]
+    const [xj, yj] = poly[j]
+    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+function initCropZBounds() {
+  const refTs = getActiveCropTileset()
+  const r = Math.max(20, Math.min(refTs?.boundingSphere?.radius || 60, 400))
+  cropZBound.value = { min: Math.round(-r * 1.4), max: Math.round(r * 1.4) }
+  cropZMin.value = Math.round(-r * 1.2)
+  cropZMax.value = Math.round(r * 1.2)
+}
+
+function buildClippingPolygonCollectionForShapes(keepShapes, cutShapes, Cesium, warnings, layerLabel) {
+  if (keepShapes.length === 0 && cutShapes.length === 0) return undefined
+
+  if (keepShapes.length > 0 && cutShapes.length === 0) {
+    return new Cesium.ClippingPolygonCollection({
+      polygons: keepShapes.map((s) => new Cesium.ClippingPolygon({ positions: s.positions })),
+      inverse: true
+    })
+  }
+
+  if (keepShapes.length === 0 && cutShapes.length > 0) {
+    return new Cesium.ClippingPolygonCollection({
+      polygons: cutShapes.map((s) => new Cesium.ClippingPolygon({ positions: s.positions })),
+      inverse: false
+    })
+  }
+
+  const keepEntries = keepShapes.map((s) => {
+    const frame = computeEnuFrame(s.positions, Cesium)
+    return { shape: s, frame, holes: [] }
+  })
+
+  const unnestedNames = []
+  for (const cut of cutShapes) {
+    let attached = false
+    for (const entry of keepEntries) {
+      if (!entry.frame) continue
+      const cutEnuPts = cut.positions.map((p) => {
+        const local = Cesium.Matrix4.multiplyByPoint(entry.frame.fixedToEnu, p, new Cesium.Cartesian3())
+        return [local.x, local.y]
+      })
+      if (cutEnuPts.every((pt) => pointInPoly2D(pt, entry.frame.enuPts))) {
+        entry.holes.push(cut.positions)
+        attached = true
+        break
+      }
+    }
+    if (!attached) unnestedNames.push(cut.name)
+  }
+
+  if (unnestedNames.length > 0) {
+    warnings.push(
+      `${layerLabel}混合「保留外框 + 挖洞内框」时，原生 ClippingPolygon 要求挖洞框完全位于保留框内；未嵌套框（${unnestedNames.join('、')}）仅在高斯泼溅中生效。`
+    )
+  }
+
+  return new Cesium.ClippingPolygonCollection({
+    polygons: keepEntries.map(
+      (entry) =>
+        new Cesium.ClippingPolygon({
+          positions: entry.shape.positions,
+          holes: entry.holes.length > 0 ? entry.holes : undefined
+        })
+    ),
+    inverse: true
+  })
+}
+
+function buildPointCloudClippingPlanes(planarShapes, Cesium, warnings) {
+  if (!pcTileset || planarShapes.length === 0) return undefined
+  const keepShapes = planarShapes.filter((s) => s.mode === 'keep_inside')
+  const cutShapes = planarShapes.filter((s) => s.mode === 'cut_inside')
+
+  if (planarShapes.length > 1) {
+    const primary = keepShapes[0] || cutShapes[0]
+    warnings.push(`点云预览仅支持单个平面凸区域，已按「${primary.name}」近似。`)
+  }
+
+  const primary = keepShapes[0] || cutShapes[0]
+  const frame = computeEnuFrame(primary.positions, Cesium)
+  if (!frame) return undefined
+
+  let poly2D = ensureCCW2D(frame.enuPts)
+  if (!isConvexPolygon2D(poly2D)) {
+    poly2D = convexHull2D(poly2D)
+    warnings.push(`点云仅支持凸多边形裁剪面，凹多边形「${primary.name}」已按凸包近似。`)
+  }
+  if (poly2D.length < 3) return undefined
+  const maxPlanes = 34
+  if (poly2D.length > maxPlanes) {
+    warnings.push(`点云裁剪面数量上限为 ${maxPlanes}，超出顶点已截断。`)
+    poly2D = poly2D.slice(0, maxPlanes)
+  }
+
+  const isKeep = primary.mode === 'keep_inside'
+  const planes = []
+  for (let i = 0; i < poly2D.length; i++) {
+    const a = poly2D[i]
+    const b = poly2D[(i + 1) % poly2D.length]
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const len = Math.hypot(dx, dy)
+    if (len < 1e-6) continue
+    const nx = isKeep ? -dy / len : dy / len
+    const ny = isKeep ? dx / len : -dx / len
+    const distance = -(nx * a[0] + ny * a[1])
+    planes.push(new Cesium.ClippingPlane(new Cesium.Cartesian3(nx, ny, 0), distance))
+  }
+  if (planes.length < 3) return undefined
+
+  const originMatrix = pcTileset.clippingPlanesOriginMatrix || Cesium.Matrix4.IDENTITY
+  const invOrigin = Cesium.Matrix4.inverseTransformation(originMatrix, new Cesium.Matrix4())
+  const modelMatrix = Cesium.Matrix4.multiply(invOrigin, frame.enuToFixed, new Cesium.Matrix4())
+
+  return new Cesium.ClippingPlaneCollection({
+    planes,
+    modelMatrix,
+    unionClippingRegions: isKeep
+  })
+}
+
+function buildSharedEnuFrame(planarShapes, boxes, prisms, Cesium) {
+  const allPts = []
+  for (const s of planarShapes) {
+    if (Array.isArray(s.positions)) {
+      for (const p of s.positions) allPts.push(p)
+    }
+  }
+  for (const b of boxes) {
+    if (b.centerWC) allPts.push(b.centerWC)
+  }
+  for (const pr of prisms) {
+    if (Array.isArray(pr.positionsWC)) {
+      for (const p of pr.positionsWC) allPts.push(p)
+    }
+  }
+  if (allPts.length === 0) {
+    cropEnuOriginWC = null
+    return null
+  }
+  const frame = computeEnuFrame(allPts, Cesium)
+  cropEnuOriginWC = frame ? frame.originWC : null
+  return frame
+}
+
+function applyAllLayerClips() {
+  if (!viewer || !window.Cesium) return
+  const Cesium = window.Cesium
+  const activePlanar = cropShapes.value.filter(
+    (s) => s.visible !== false && !s.spatial && s.positions?.length >= 3
+  )
+  const keepShapes = activePlanar.filter((s) => s.mode === 'keep_inside')
+  const cutShapes = activePlanar.filter((s) => s.mode === 'cut_inside')
+  const activeBoxes = cropDrawing.getBoxObbData()
+  const activePrisms = cropDrawing.getPrismData()
+  const hasSpatial = activeBoxes.length > 0 || activePrisms.length > 0
+  const warnings = []
+
+  const sharedFrame = buildSharedEnuFrame(activePlanar, activeBoxes, activePrisms, Cesium)
+
+  // 1. 倾斜模型 Cesium3DTileset：
+  //    - 平面多边形走原生 ClippingPolygonCollection
+  //    - 空间立体盒 / N 边形立体棱柱走 WebGL2 CustomShader + Float TextureUniform + discard（独立管线并存）
+  if (meshTileset) {
+    if (cropTargets.mesh && activePlanar.length > 0) {
+      if (Cesium.ClippingPolygonCollection.isSupported(viewer.scene)) {
+        meshTileset.clippingPolygons = buildClippingPolygonCollectionForShapes(
+          keepShapes,
+          cutShapes,
+          Cesium,
+          warnings,
+          '倾斜模型'
+        )
+      } else {
+        warnings.push('当前 WebGL 环境不支持倾斜模型原生 ClippingPolygon。')
+      }
+    } else {
+      meshTileset.clippingPolygons = undefined
+    }
+
+    if (cropTargets.mesh && hasSpatial && sharedFrame) {
+      const { truncated } = meshObbController.update(meshTileset, activeBoxes, sharedFrame, activePrisms)
+      if (truncated) {
+        warnings.push(`立体几何实时预览上限为 ${MAX_OBB_BOXES} 盒 / ${MAX_PRISMS} 棱柱，超出部分仅在导出时生效。`)
+      }
+    } else {
+      meshObbController.clear()
+    }
+  } else {
+    meshObbController.clear()
+  }
+
+  // 2. 地形 / DOM / 卫星底图：仅平面多边形作用于 2.5D 地球表面
+  if (viewer.scene?.globe) {
+    if (cropTargets.terrain && activePlanar.length > 0 && viewer.scene.globe.show) {
+      if (Cesium.ClippingPolygonCollection.isSupported(viewer.scene)) {
+        viewer.scene.globe.clippingPolygons = buildClippingPolygonCollectionForShapes(
+          keepShapes,
+          cutShapes,
+          Cesium,
+          warnings,
+          '地形'
+        )
+      }
+    } else {
+      viewer.scene.globe.clippingPolygons = undefined
+    }
+    if (cropTargets.terrain && hasSpatial && viewer.scene.globe.show && activePlanar.length === 0) {
+      warnings.push('空间立体几何仅裁剪 3D 模型/高斯泼溅，不影响 2.5D 地形与正射 DOM。')
+    }
+  }
+
+  // 3. 点云 PointCloud：原生 ClippingPlaneCollection（仅支持单个平面凸包）
+  if (pcTileset) {
+    if (cropTargets.pointCloud && activePlanar.length > 0) {
+      pcTileset.clippingPlanes = buildPointCloudClippingPlanes(activePlanar, Cesium, warnings)
+    } else {
+      pcTileset.clippingPlanes = undefined
+    }
+    if (cropTargets.pointCloud && hasSpatial) {
+      warnings.push('点云实时预览暂不应用 3D 立体几何；导出真裁剪副本时将精确剔除点云。')
+    }
+  }
+
+  // 4. 高斯泼溅：混合着色器（平面多边形 + 全局 Z 区间 + 64 路 OBB + 32 路 N 边形棱柱纹理挖除）
+  if (splatTileset && cropTargets.splat && sharedFrame && (activePlanar.length > 0 || hasSpatial)) {
+    const toEnuPts = (s) =>
+      s.positions.map((p) => {
+        const local = Cesium.Matrix4.multiplyByPoint(sharedFrame.fixedToEnu, p, new Cesium.Cartesian3())
+        return [local.x, local.y]
+      })
+    const { truncated } = splatClipController.update(splatTileset, {
+      keepPolys: keepShapes.map(toEnuPts),
+      cutPolys: cutShapes.map(toEnuPts),
+      boxes: activeBoxes,
+      prisms: activePrisms,
+      frame: sharedFrame,
+      zMin: cropZMin.value,
+      zMax: cropZMax.value
+    })
+    if (truncated) {
+      warnings.push(`高斯泼溅实时预览上限为 ${MAX_OBB_BOXES} 盒 / ${MAX_PRISMS} 棱柱。`)
+    }
+  } else {
+    splatClipController.clear()
+  }
+
+  cropWarnings.value = [...new Set(warnings)]
+  viewer.scene.requestRender()
+}
+
+// ── 裁剪面板与属性检视器操作 ──
+function toggleCropPanel() {
+  if (isRawPreview.value) {
+    showCropPanel.value = false
+    statusError.value = false
+    statusText.value = '真裁剪副本为只读预览；如需修改或追加线框，请点击主界面的「原版预览/画框」'
+    return
+  }
+  showCropPanel.value = !showCropPanel.value
+  if (!showCropPanel.value) {
+    cropDrawing.stopDrawing(true)
+  }
+}
+
+function startDrawShape(kind) {
+  if (isRawPreview.value) return
+  if (kind === 'box' || kind === 'prism') {
+    cropDrawing.startDrawing(kind, 'cut_inside')
+    return
+  }
+  cropDrawing.startDrawing(kind, cropDrawing.nextDrawMode.value)
+}
+
+function startRenameShape(shape) {
+  editingShapeId.value = shape.id
+  editingShapeName.value = shape.name
+}
+
+function commitRenameShape(shape) {
+  if (editingShapeId.value === shape.id) {
+    cropDrawing.renameShape(shape.id, editingShapeName.value)
+    if (selectedShape.value?.id === shape.id) {
+      inspectorName.value = shape.name
+    }
+  }
+  editingShapeId.value = null
+  editingShapeName.value = ''
+}
+
+function commitInspectorName() {
+  const s = selectedShape.value
+  if (!s) return
+  const next = (inspectorName.value || '').trim()
+  if (next && next !== s.name) {
+    cropDrawing.renameShape(s.id, next)
+  } else {
+    inspectorName.value = s.name
+  }
+}
+
+function onChangeSpatialMode(val) {
+  const s = selectedShape.value
+  if (!s) return
+  cropDrawing.setShapeSpatial(s.id, val === 'spatial')
+}
+
+function onChangePlanarMode(val) {
+  const s = selectedShape.value
+  if (!s || s.spatial) return
+  cropDrawing.setShapeMode(s.id, val)
+}
+
+function onUpdateInspectorZMin(val) {
+  const s = selectedShape.value
+  if (!s?.spatial || !Number.isFinite(val)) return
+  inspectorZMin.value = val
+  cropDrawing.updateBoxParams(s.id, { zMin: val })
+}
+
+function onUpdateInspectorZMax(val) {
+  const s = selectedShape.value
+  if (!s?.spatial || !Number.isFinite(val)) return
+  inspectorZMax.value = val
+  cropDrawing.updateBoxParams(s.id, { zMax: val })
+}
+
+function onUpdateInspectorSize(axis, val) {
+  const s = selectedShape.value
+  if (!s?.spatial || !Number.isFinite(val)) return
+  const half = Math.max(0.25, Number(val) * 0.5)
+  if (axis === 'len') {
+    inspectorLenM.value = val
+    cropDrawing.updateBoxParams(s.id, { halfE: half })
+  } else {
+    inspectorWidM.value = val
+    cropDrawing.updateBoxParams(s.id, { halfN: half })
+  }
+}
+
+function onUpdateInspectorYaw(deg) {
+  const s = selectedShape.value
+  if (!s?.spatial || !Number.isFinite(deg)) return
+  inspectorYawDeg.value = deg
+  cropDrawing.updateBoxParams(s.id, { yawRad: (deg * Math.PI) / 180 }, { recordUndo: false })
+}
+
+function onElevatePreset(delta) {
+  const s = selectedShape.value
+  if (!s?.spatial) return
+  cropDrawing.elevateBox(s.id, delta)
+}
+
+function onApplyCustomElevate() {
+  const s = selectedShape.value
+  const step = Number(customElevateStep.value)
+  if (!s?.spatial || !Number.isFinite(step) || step === 0) return
+  cropDrawing.elevateBox(s.id, step)
+}
+
+function shapeTagType(shape) {
+  if (shape.spatial) return 'info'
+  return shape.mode === 'keep_inside' ? 'success' : 'warning'
+}
+
+function shapeTagLabel(shape) {
+  if (shape.spatial) return '立体'
+  return shape.mode === 'keep_inside' ? '保留' : '挖洞'
+}
+
+function shapeSubtitle(shape) {
+  if (shape.spatial && shape.kind === 'prism') {
+    const h = Array.isArray(shape.zRange) ? (shape.zRange[1] - shape.zRange[0]).toFixed(1) : '0.0'
+    return `${shape.positions?.length || 0}点 · 高 ${h}m`
+  }
+  if (shape.spatial && shape.box) {
+    const l = (shape.box.halfExtents[0] * 2).toFixed(1)
+    const w = (shape.box.halfExtents[1] * 2).toFixed(1)
+    const h = (shape.box.halfExtents[2] * 2).toFixed(1)
+    return `${l}×${w}×${h} m`
+  }
+  const kindText = shape.kind === 'rectangle' ? '矩形' : `${shape.positions?.length || 0}点`
+  return `${kindText} · ${formatAreaWithMu(shape.areaSqM)}`
+}
+
+// ── 持久化与导出 ──
+function buildClipPayload() {
+  const Cesium = window.Cesium
+  const originC = cropEnuOriginWC && Cesium ? Cesium.Cartographic.fromCartesian(cropEnuOriginWC) : null
+  return {
+    version: 2,
+    uuid: meta.value?.uuid || '',
+    updatedAt: new Date().toISOString(),
+    targets: {
+      mesh: Boolean(cropTargets.mesh),
+      pointCloud: Boolean(cropTargets.pointCloud),
+      splat: Boolean(cropTargets.splat),
+      terrain: Boolean(cropTargets.terrain)
+    },
+    zRangeRelativeToOrigin: [Number(cropZMin.value), Number(cropZMax.value)],
+    originLonLatHeight: originC
+      ? [
+          Number(Cesium.Math.toDegrees(originC.longitude).toFixed(8)),
+          Number(Cesium.Math.toDegrees(originC.latitude).toFixed(8)),
+          Number((originC.height || 0).toFixed(3))
+        ]
+      : null,
+    shapes: cropDrawing.getShapesData()
+  }
+}
+
+async function loadClipFromServer() {
+  const uuid = meta.value?.uuid || ''
+  if (!uuid) return
+  try {
+    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`)
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+    if (!data?.exists || !data?.clip) {
+      cropSavedExists.value = false
+      return
+    }
+    const clip = data.clip
+    cropSavedExists.value = true
+    if (clip.targets && typeof clip.targets === 'object') {
+      cropTargets.mesh = clip.targets.mesh !== false
+      cropTargets.pointCloud = clip.targets.pointCloud !== false
+      cropTargets.splat = clip.targets.splat !== false
+      cropTargets.terrain = clip.targets.terrain !== false
+    }
+    if (Array.isArray(clip.zRangeRelativeToOrigin) && clip.zRangeRelativeToOrigin.length === 2) {
+      const z0 = Number(clip.zRangeRelativeToOrigin[0])
+      const z1 = Number(clip.zRangeRelativeToOrigin[1])
+      if (Number.isFinite(z0) && Number.isFinite(z1)) {
+        cropZMin.value = Math.min(z0, z1)
+        cropZMax.value = Math.max(z0, z1)
+        cropZBound.value = {
+          min: Math.min(cropZBound.value.min, Math.floor(cropZMin.value - 10)),
+          max: Math.max(cropZBound.value.max, Math.ceil(cropZMax.value + 10))
+        }
+      }
+    }
+    if (Array.isArray(clip.shapes) && clip.shapes.length > 0) {
+      syncFlatGroundMode()
+      cropDrawing.loadShapesData(clip.shapes)
+      applyAllLayerClips()
+      statusError.value = false
+      statusText.value = `已自动恢复裁剪配置（${clip.shapes.length} 个）`
+    }
+  } catch (err) {
+    statusError.value = true
+    statusText.value = `读取裁剪配置失败: ${err?.message || err}`
+  }
+}
+
+async function saveClipToServer() {
+  if (isRawPreview.value) {
+    statusError.value = true
+    statusText.value = '真裁剪副本为只读预览，无法保存裁剪线框'
+    return
+  }
+  const uuid = meta.value?.uuid || ''
+  if (!uuid || cropShapes.value.length === 0) return
+  cropSaving.value = true
+  try {
+    const payload = buildClipPayload()
+    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+    cropSavedExists.value = true
+    statusError.value = false
+    statusText.value = `已保存裁剪配置（${cropShapes.value.length} 个 · ${data.bytes || 0} B）`
+  } catch (err) {
+    statusError.value = true
+    statusText.value = `保存裁剪配置失败: ${err?.message || err}`
+  } finally {
+    cropSaving.value = false
+  }
+}
+
+async function clearAndDeleteClip() {
+  if (isRawPreview.value) {
+    statusError.value = true
+    statusText.value = '真裁剪副本为只读预览，无法清除裁剪线框'
+    return
+  }
+  const uuid = meta.value?.uuid || ''
+  cropDrawing.clearAllShapes(false)
+  meshObbController.clear()
+  splatClipController.clear()
+  if (meshTileset) meshTileset.clippingPolygons = undefined
+  if (pcTileset) pcTileset.clippingPlanes = undefined
+  if (viewer?.scene?.globe) viewer.scene.globe.clippingPolygons = undefined
+  cropWarnings.value = []
+  initCropZBounds()
+
+  if (!uuid) {
+    statusError.value = false
+    statusText.value = '已清除所有裁剪线框并还原模型'
+    return
+  }
+
+  cropSaving.value = true
+  try {
+    const res = await fetch(`./api/clip?uuid=${encodeURIComponent(uuid)}`, { method: 'DELETE' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+    cropSavedExists.value = false
+    statusError.value = false
+    statusText.value = data.deleted ? '已清除裁剪并删除 clip.json，模型已还原' : '已清除裁剪线框并还原模型'
+  } catch (err) {
+    statusError.value = true
+    statusText.value = `删除服务端裁剪配置失败: ${err?.message || err}`
+  } finally {
+    cropSaving.value = false
+  }
+}
+
+function downloadJsonFile(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function onSelectExport(key) {
+  if (key === 'boundary') exportBoundaryGeoJSON()
+  else if (key === 'clip') exportCropJson()
+}
+
+function exportCropJson() {
+  if (cropShapes.value.length === 0) return
+  downloadJsonFile(buildClipPayload(), `clip-${(meta.value?.uuid || 'scene').slice(0, 8)}.json`)
+  statusError.value = false
+  statusText.value = '已导出 clip.json'
+}
+
+function exportBoundaryGeoJSON() {
+  const Cesium = window.Cesium
+  if (!Cesium) return
+  const sel = selectedShape.value
+  const targetShape =
+    sel && !sel.spatial && sel.mode === 'keep_inside' && sel.positions?.length >= 3
+      ? sel
+      : cropShapes.value.find((s) => !s.spatial && s.mode === 'keep_inside' && s.positions?.length >= 3)
+  if (!targetShape) {
+    statusError.value = true
+    statusText.value = '请先绘制或选中一个平面「保留框内」外框，再导出 boundary GeoJSON'
+    return
+  }
+  try {
+    const geojson = buildBoundaryGeoJSON(targetShape, Cesium)
+    downloadJsonFile(geojson, `boundary-${(meta.value?.uuid || 'task').slice(0, 8)}.geojson`)
+    statusError.value = false
+    statusText.value = `已导出「${targetShape.name}」为 boundary GeoJSON`
+  } catch (err) {
+    statusError.value = true
+    statusText.value = err?.message || String(err)
+  }
+}
+
+function onKeyDown(e) {
+  if (isRawPreview.value) return
+  const tag = e.target?.tagName?.toLowerCase()
+  if (tag === 'input' || tag === 'textarea') return
+
+  if (e.key === 'Escape' && cropDrawing.isDrawing.value) {
+    cropDrawing.stopDrawing(true)
+    statusError.value = false
+    statusText.value = '已取消绘制'
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && showCropPanel.value) {
+    if (e.shiftKey) {
+      if (cropDrawing.redo()) e.preventDefault()
+    } else if (cropDrawing.undo()) {
+      e.preventDefault()
+    }
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && showCropPanel.value) {
+    if (cropDrawing.redo()) e.preventDefault()
+    return
+  }
+  if (e.key === 'Backspace' && cropDrawing.isDrawing.value) {
+    if (cropDrawing.undo()) e.preventDefault()
+    return
+  }
+  if (
+    (e.key === 'Delete' || e.key === 'Backspace') &&
+    !cropDrawing.isDrawing.value &&
+    cropDrawing.selectedNodeIndex.value !== null
+  ) {
+    if (cropDrawing.removeSelectedNode()) e.preventDefault()
+  }
+}
+
+const bottomHintText = computed(() => {
+  if (cropDrawing.isDrawing.value) {
+    if (cropDrawing.drawMode.value === 'box') return '立体盒：左键定对角点 · 右键/Esc 取消'
+    if (cropDrawing.drawMode.value === 'rectangle') return '平面矩形：左键定对角点 · 右键/Esc 取消'
+    return '多边形：左键加点 · 右键/双击闭合 · Backspace 撤点 · Esc 取消'
+  }
+  if (orbitMode.value) return '轨道旋转：左键环绕 · 滚轮缩放 · 右键/Shift+左键平移'
+  return '地图漫游：左键拖动 · 滚轮缩放 · 中键/Ctrl+左键旋转'
+})
+
+// ── 生命周期 ──
 onMounted(async () => {
   try {
     const params = new URLSearchParams(window.location.search)
@@ -1214,11 +1489,11 @@ onMounted(async () => {
       useBrowserRecommendedResolution: false,
       msaaSamples: 4
     })
-    // 按屏幕 DPR 提升清晰度并限制上限，配合 msaaSamples=4 关闭 FXAA 避免糊化细线与文字
     viewer.resolutionScale = Math.min(2.0, window.devicePixelRatio || 1.0)
     viewer.scene.postProcessStages.fxaa.enabled = false
     viewer.scene.globe.show = false
     if (viewer.scene.skyBox) viewer.scene.skyBox.show = false
+    if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false
     if (viewer.scene.sun) viewer.scene.sun.show = false
     if (viewer.scene.moon) viewer.scene.moon.show = false
     viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#14161b')
@@ -1289,20 +1564,18 @@ onMounted(async () => {
       splatBaseTransform = splatTileset.root.transform.clone()
       const basePos = Cesium.Matrix4.getTranslation(splatBaseTransform, new Cesium.Cartesian3())
       splatUpDir = Cesium.Cartesian3.normalize(basePos, new Cesium.Cartesian3())
-      if (!meta.value.hasModel) {
-        focusTarget(splatTileset, 1.1)
-      }
+      if (!meta.value.hasModel) focusTarget(splatTileset, 1.1)
     }
 
     initCropZBounds()
-    const isRawPreview = new URLSearchParams(window.location.search).get('raw') === '1'
-    if (isRawPreview) {
-      statusText.value = '真裁剪副本预览（未叠加 clip.json，显示真实物理文件）'
+    if (isRawPreview.value) {
+      showCropPanel.value = false
+      statusText.value = '真裁剪副本只读预览'
     } else {
-      statusText.value = meta.value.hasSplat && !meta.value.hasModel
-        ? '已就绪 (SPZ 高斯离线渲染)'
-        : '已就绪 (KTX2 离线渲染)'
-      // 启动自动恢复已持久化的 clip.json
+      statusText.value =
+        meta.value.hasSplat && !meta.value.hasModel
+          ? '已就绪 (SPZ 高斯离线渲染)'
+          : '已就绪 (KTX2 离线渲染)'
       if (meta.value.hasClip) {
         await loadClipFromServer()
       }
@@ -1318,7 +1591,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
   cropDrawing.dispose()
-  clearSplatShader()
+  meshObbController.dispose()
+  splatClipController.dispose()
   unbindOrbitEvents()
   if (viewer && !viewer.isDestroyed()) {
     viewer.destroy()
@@ -1331,350 +1605,750 @@ onBeforeUnmount(() => {
     <div class="viewer-page">
       <div ref="containerRef" class="cesium-box"></div>
 
-      <div class="viewer-hud">
-        <div class="hud-brand">
-          <n-icon size="16" color="#0a84ff"><CubeOutline /></n-icon>
-          <span class="hud-title">AeroMesh 三维预览</span>
-          <span v-if="meta?.uuid" class="hud-uuid">{{ meta.uuid.slice(0, 8) }}</span>
+      <!-- ── 1. 顶部极简毛玻璃工具栏 ── -->
+      <header class="top-bar">
+        <div class="top-group">
+          <n-icon size="17" color="#0A84FF"><CubeOutline /></n-icon>
+          <span class="brand-title">AeroMesh</span>
+          <n-tag v-if="meta?.uuid" size="small" :bordered="false" class="uuid-tag">
+            {{ meta.uuid.slice(0, 8) }}
+          </n-tag>
         </div>
 
-        <div class="hud-controls">
-          <button type="button" class="hud-btn" :class="{ active: showMesh }" :disabled="!meta?.hasModel" @click="toggleMesh">
-            倾斜模型
-          </button>
-          <button type="button" class="hud-btn" :class="{ active: showPointCloud }" :disabled="!meta?.hasPointCloud" @click="togglePointCloud">
-            点云
-          </button>
-          <button
-            v-if="meta?.hasSplat"
-            type="button"
-            class="hud-btn"
-            :class="{ active: showSplat }"
-            @click="toggleSplat"
-          >
-            高斯泼溅
-          </button>
-          <button
-            v-if="meta?.hasOrthoTiles"
-            type="button"
-            class="hud-btn"
-            :class="{ active: showOrtho }"
-            @click="toggleOrtho"
-          >
-            正射 DOM
-          </button>
-          <button
-            v-if="meta?.hasTerrainDtm"
-            type="button"
-            class="hud-btn"
-            :class="{ active: terrainMode === 'dtm' }"
-            @click="setTerrainMode('dtm')"
-          >
-            地形 DTM
-          </button>
-          <button
-            v-if="meta?.hasTerrainDsm"
-            type="button"
-            class="hud-btn"
-            :class="{ active: terrainMode === 'dsm' }"
-            @click="setTerrainMode('dsm')"
-          >
-            地形 DSM
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: showSatellite }"
-            @click="toggleSatellite"
-          >
-            卫星底图
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: terrainMode === 'global' }"
-            @click="setTerrainMode('global')"
-          >
-            全球地形
-          </button>
-          <button
-            v-if="terrainMode === 'global' && showSplat && snapOffset !== null"
-            type="button"
-            class="hud-btn"
-            @click="snapToGlobalTerrain"
-          >
-            贴合地形 ({{ snapOffset >= 0 ? '+' : '' }}{{ snapOffset.toFixed(1) }}m)
-          </button>
-          <button
-            v-if="terrainMode === 'global'"
-            type="button"
-            class="hud-btn"
-            :class="{ active: depthTestOn }"
-            @click="toggleDepthTest"
-          >
-            深度遮挡
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: showCropPanel || cropActive }"
+        <n-divider vertical class="bar-divider" />
+
+        <div class="top-group">
+          <!-- 图层弹层 -->
+          <n-popover trigger="click" placement="bottom-start" :raw="true" :show-arrow="false">
+            <template #trigger>
+              <n-button size="small" secondary>
+                <template #icon><n-icon><LayersOutline /></n-icon></template>
+                图层
+              </n-button>
+            </template>
+            <div class="glass-popover">
+              <div class="popover-title">场景图层与地形</div>
+              <div class="layer-row" :class="{ disabled: !meta?.hasModel }">
+                <span>倾斜模型</span>
+                <n-switch size="small" :value="showMesh" :disabled="!meta?.hasModel" @update:value="setMeshVisible" />
+              </div>
+              <div class="layer-row" :class="{ disabled: !meta?.hasPointCloud }">
+                <span>点云</span>
+                <n-switch size="small" :value="showPointCloud" :disabled="!meta?.hasPointCloud" @update:value="setPointCloudVisible" />
+              </div>
+              <div v-if="meta?.hasSplat" class="layer-row">
+                <span>高斯泼溅</span>
+                <n-switch size="small" :value="showSplat" @update:value="setSplatVisible" />
+              </div>
+              <div v-if="meta?.hasOrthoTiles" class="layer-row">
+                <span>正射 DOM</span>
+                <n-switch size="small" :value="showOrtho" @update:value="setOrthoVisible" />
+              </div>
+              <div v-if="meta?.hasTerrainDtm" class="layer-row">
+                <span>地形 DTM</span>
+                <n-switch size="small" :value="terrainMode === 'dtm'" @update:value="(v) => setTerrainMode(v ? 'dtm' : 'none')" />
+              </div>
+              <div v-if="meta?.hasTerrainDsm" class="layer-row">
+                <span>地形 DSM</span>
+                <n-switch size="small" :value="terrainMode === 'dsm'" @update:value="(v) => setTerrainMode(v ? 'dsm' : 'none')" />
+              </div>
+              <div class="layer-row">
+                <span>卫星底图 (Esri)</span>
+                <n-switch size="small" :value="showSatellite" @update:value="setSatelliteVisible" />
+              </div>
+              <div class="layer-row">
+                <span>全球地形</span>
+                <n-switch size="small" :value="terrainMode === 'global'" @update:value="(v) => setTerrainMode(v ? 'global' : 'none')" />
+              </div>
+              <div v-if="terrainMode === 'global'" class="layer-row">
+                <span>深度遮挡</span>
+                <n-switch size="small" :value="depthTestOn" @update:value="setDepthTest" />
+              </div>
+              <n-button
+                v-if="terrainMode === 'global' && showSplat && snapOffset !== null"
+                size="tiny"
+                secondary
+                block
+                style="margin-top: 6px"
+                @click="snapToGlobalTerrain"
+              >
+                贴合全球地形 ({{ snapOffset >= 0 ? '+' : '' }}{{ snapOffset.toFixed(1) }}m)
+              </n-button>
+            </div>
+          </n-popover>
+
+          <!-- 多框裁剪主按钮 -->
+          <n-button
+            v-if="!isRawPreview"
+            size="small"
+            :type="showCropPanel || cropActive ? 'primary' : 'default'"
+            :secondary="!(showCropPanel || cropActive)"
             :disabled="!meta?.hasModel && !meta?.hasPointCloud && !meta?.hasSplat"
             @click="toggleCropPanel"
           >
+            <template #icon><n-icon><CutOutline /></n-icon></template>
             多框裁剪{{ cropShapes.length > 0 ? ` (${cropShapes.length})` : '' }}
-          </button>
-          <button type="button" class="hud-btn" :disabled="!meta?.hasModel && !meta?.hasPointCloud && !meta?.hasSplat" @click="focusActive">
-            <n-icon size="13"><LocateOutline /></n-icon>
-            <span>聚焦</span>
-          </button>
-          <button type="button" class="hud-btn" :disabled="!meta?.hasModel && !meta?.hasSplat" @click="cycleSse">
-            精度: {{ sseOptions[sseIndex].label }}
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: orbitMode }"
+          </n-button>
+
+          <n-button
+            size="small"
+            secondary
+            :disabled="!meta?.hasModel && !meta?.hasPointCloud && !meta?.hasSplat"
+            @click="focusActive"
+          >
+            <template #icon><n-icon><LocateOutline /></n-icon></template>
+            聚焦
+          </n-button>
+
+          <n-dropdown
+            trigger="click"
+            :options="sseDropdownOptions"
+            @select="onSelectSse"
+          >
+            <n-button size="small" secondary :disabled="!meta?.hasModel && !meta?.hasSplat">
+              <template #icon><n-icon><OptionsOutline /></n-icon></template>
+              {{ sseOptions[sseIndex].label }}
+              <n-icon size="13" style="margin-left: 4px"><ChevronDownOutline /></n-icon>
+            </n-button>
+          </n-dropdown>
+
+          <n-button
+            size="small"
+            :type="orbitMode ? 'primary' : 'default'"
+            :secondary="!orbitMode"
             @click="setOrbitMode(!orbitMode)"
           >
-            {{ orbitMode ? '轨道旋转' : '地图漫游' }}
-          </button>
+            <template #icon>
+              <n-icon><CompassOutline v-if="orbitMode" /><NavigateOutline v-else /></n-icon>
+            </template>
+            {{ orbitMode ? '轨道' : '漫游' }}
+          </n-button>
         </div>
 
-        <span class="hud-status" :class="{ err: statusError }">{{ statusText }}</span>
-      </div>
+        <n-divider vertical class="bar-divider" />
 
-      <div v-if="showCropPanel" class="crop-panel">
-        <div class="crop-banner">
-          视觉裁剪，源文件未改动；裁切面看到模型内部空心属正常现象
-        </div>
+        <n-tooltip trigger="hover" placement="bottom-end">
+          <template #trigger>
+            <n-tag size="small" :type="statusTagType" :bordered="false" class="status-tag">
+              <template v-if="isRawPreview" #icon>
+                <n-icon size="12"><LockClosedOutline /></n-icon>
+              </template>
+              {{ statusTagText }}
+            </n-tag>
+          </template>
+          <span>{{ statusText }}</span>
+        </n-tooltip>
+      </header>
 
-        <!-- 绘制模式与工具栏 -->
-        <div class="crop-row">
-          <span class="crop-label">新建:</span>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: cropDrawing.nextDrawMode.value === 'keep_inside' }"
-            @click="cropDrawing.nextDrawMode.value = 'keep_inside'"
-          >
-            保留框内
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: cropDrawing.nextDrawMode.value === 'cut_inside' }"
-            @click="cropDrawing.nextDrawMode.value = 'cut_inside'"
-          >
-            挖掉框内
-          </button>
-          <span class="crop-divider"></span>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: cropDrawing.drawMode.value === 'rectangle' }"
-            @click="cropDrawing.startDrawing('rectangle', cropDrawing.nextDrawMode.value)"
-          >
-            画矩形
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: cropDrawing.drawMode.value === 'polygon' }"
-            @click="cropDrawing.startDrawing('polygon', cropDrawing.nextDrawMode.value)"
-          >
-            画多边形
-          </button>
-          <button
-            v-if="cropDrawing.isDrawing.value"
-            type="button"
-            class="hud-btn active"
-            @click="cropDrawing.finishDrawing()"
-          >
-            完成 ({{ cropDrawing.previewVertexCount.value }})
-          </button>
-        </div>
-
-        <!-- 顶点编辑与撤销 -->
-        <div class="crop-row">
-          <button type="button" class="hud-btn" :disabled="!cropDrawing.canUndo.value" @click="cropDrawing.undo()">
-            撤销
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :disabled="cropDrawing.selectedNodeIndex.value === null"
-            @click="cropDrawing.removeSelectedNode()"
-          >
-            删除选中顶点
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :class="{ active: cropDrawing.showSegmentLabels.value }"
-            @click="cropDrawing.toggleSegmentLabels()"
-          >
-            边长标注
-          </button>
-          <span v-if="cropDrawing.selectedShape.value" class="crop-meta">
-            已选「{{ cropDrawing.selectedShape.value.name }}」· {{ cropDrawing.selectedShape.value.positions.length }} 点
-          </span>
-        </div>
-
-        <!-- 4 类图层独立裁剪开关 -->
-        <div class="crop-row crop-layers">
-          <span class="crop-label">生效图层:</span>
-          <label class="crop-check">
-            <input v-model="cropTargets.mesh" type="checkbox" :disabled="!meta?.hasModel" @change="applyAllLayerClips" />
-            <span>倾斜模型</span>
-          </label>
-          <label class="crop-check">
-            <input v-model="cropTargets.pointCloud" type="checkbox" :disabled="!meta?.hasPointCloud" @change="applyAllLayerClips" />
-            <span>点云</span>
-          </label>
-          <label class="crop-check">
-            <input v-model="cropTargets.splat" type="checkbox" :disabled="!meta?.hasSplat" @change="applyAllLayerClips" />
-            <span>高斯泼溅</span>
-          </label>
-          <label class="crop-check">
-            <input v-model="cropTargets.terrain" type="checkbox" @change="applyAllLayerClips" />
-            <span>地形</span>
-          </label>
-        </div>
-
-        <!-- 高斯泼溅高度上下限 -->
-        <div v-if="meta?.hasSplat && cropTargets.splat && cropActive" class="crop-row crop-sliders">
-          <span class="crop-label">高斯高度:</span>
-          <label>
-            <span>底 {{ cropZMin }}m</span>
-            <input v-model.number="cropZMin" type="range" :min="cropZBound.min" :max="cropZBound.max" step="0.5" @input="updateCropHeights" />
-          </label>
-          <label>
-            <span>顶 {{ cropZMax }}m</span>
-            <input v-model.number="cropZMax" type="range" :min="cropZBound.min" :max="cropZBound.max" step="0.5" @input="updateCropHeights" />
-          </label>
-        </div>
-
-        <!-- 裁剪线框列表 -->
-        <div class="crop-list">
-          <div v-if="cropShapes.length === 0" class="crop-empty">
-            暂无线框。建议先画 1 个「保留框内」外框，再叠加多个「挖掉框内」内框去除飘浮杂物。
-          </div>
-          <div
-            v-for="shape in cropShapes"
-            :key="shape.id"
-            class="crop-item"
-            :class="{ selected: cropDrawing.selectedShapeId.value === shape.id, hidden: shape.visible === false }"
-            @click="cropDrawing.selectShape(shape.id)"
-          >
-            <button
-              type="button"
-              class="mini-btn"
-              :title="shape.visible === false ? '显示线框' : '隐藏线框'"
-              @click.stop="cropDrawing.setShapeVisible(shape.id, shape.visible === false)"
-            >
-              {{ shape.visible === false ? '隐' : '显' }}
-            </button>
-            <button
-              type="button"
-              class="mode-tag"
-              :class="shape.mode"
-              title="点击切换保留/挖洞"
-              @click.stop="cropDrawing.setShapeMode(shape.id, shape.mode === 'keep_inside' ? 'cut_inside' : 'keep_inside')"
-            >
-              {{ shape.mode === 'keep_inside' ? '保留' : '挖洞' }}
-            </button>
-            <div class="crop-item-info">
-              <input
-                v-if="editingShapeId === shape.id"
-                v-model="editingShapeName"
-                type="text"
-                class="rename-input"
-                @click.stop
-                @keyup.enter="commitRenameShape(shape)"
-                @blur="commitRenameShape(shape)"
-              />
-              <span v-else class="crop-item-name" title="双击重命名" @dblclick.stop="startRenameShape(shape)">
-                {{ shape.name }}
-              </span>
-              <span class="crop-item-sub">
-                {{ shape.kind === 'rectangle' ? '矩形' : `${shape.positions.length}点` }} · {{ formatAreaWithMu(shape.areaSqM) }}
-              </span>
+      <!-- ── 2. 左侧裁剪列表抽屉 (~280px) ── -->
+      <transition name="slide-left">
+        <aside v-if="showCropPanel && !isRawPreview" class="drawer-left glass-panel">
+          <div class="drawer-header">
+            <div class="drawer-title">
+              <n-icon size="15" color="#0A84FF"><CutOutline /></n-icon>
+              <span>裁剪管理</span>
+              <n-tag v-if="cropShapes.length > 0" size="tiny" :bordered="false" round>
+                {{ cropShapes.length }}
+              </n-tag>
             </div>
-            <button type="button" class="mini-btn" title="重命名" @click.stop="startRenameShape(shape)">
-              改
-            </button>
-            <button type="button" class="mini-btn danger" title="删除线框" @click.stop="cropDrawing.deleteShape(shape.id)">
-              删
-            </button>
+            <n-button quaternary circle size="tiny" @click="toggleCropPanel">
+              <template #icon><n-icon><CloseOutline /></n-icon></template>
+            </n-button>
           </div>
-        </div>
 
-        <!-- 能力限制与近似提示 -->
-        <div v-if="cropWarnings.length > 0" class="crop-warnings">
-          <div v-for="(w, i) in cropWarnings" :key="i" class="crop-warn-item">⚠ {{ w }}</div>
-        </div>
+          <div class="drawer-body">
+            <!-- 新建区域 -->
+            <div class="section-block">
+              <div class="section-head">
+                <span class="section-label">新建裁剪</span>
+                <n-radio-group v-model:value="drawModeModel" size="small">
+                  <n-radio-button value="keep_inside">保留</n-radio-button>
+                  <n-radio-button value="cut_inside">挖洞</n-radio-button>
+                </n-radio-group>
+              </div>
+              <div class="draw-btn-grid">
+                <n-button
+                  size="small"
+                  :type="cropDrawing.drawMode.value === 'rectangle' ? 'primary' : 'default'"
+                  :secondary="cropDrawing.drawMode.value !== 'rectangle'"
+                  @click="startDrawShape('rectangle')"
+                >
+                  <template #icon><n-icon><SquareOutline /></n-icon></template>
+                  平面矩形
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="cropDrawing.drawMode.value === 'polygon' ? 'primary' : 'default'"
+                  :secondary="cropDrawing.drawMode.value !== 'polygon'"
+                  @click="startDrawShape('polygon')"
+                >
+                  <template #icon><n-icon><ShapesOutline /></n-icon></template>
+                  多边形
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="cropDrawing.drawMode.value === 'box' ? 'info' : 'default'"
+                  :secondary="cropDrawing.drawMode.value !== 'box'"
+                  @click="startDrawShape('box')"
+                >
+                  <template #icon><n-icon><CubeOutline /></n-icon></template>
+                  立体盒
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="cropDrawing.drawMode.value === 'prism' ? 'info' : 'default'"
+                  :secondary="cropDrawing.drawMode.value !== 'prism'"
+                  @click="startDrawShape('prism')"
+                >
+                  <template #icon><n-icon><LayersOutline /></n-icon></template>
+                  立体多边形
+                </n-button>
+              </div>
 
-        <!-- 持久化与导出 -->
-        <div class="crop-row crop-actions">
-          <button
-            type="button"
-            class="hud-btn active"
-            :disabled="cropShapes.length === 0 || cropSaving"
-            @click="saveClipToServer"
-          >
-            {{ cropSaving ? '处理中...' : (cropSavedExists ? '覆盖保存' : '保存裁剪') }}
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :disabled="!canExportBoundary"
-            title="将选中（或首个）保留外框规范导出为 CRS84 单 Polygon GeoJSON，供新建任务重跑建模"
-            @click="exportBoundaryGeoJSON"
-          >
-            导出 boundary GeoJSON
-          </button>
-          <button
-            type="button"
-            class="hud-btn"
-            :disabled="cropShapes.length === 0"
-            @click="exportCropJson"
-          >
-            导出 clip.json
-          </button>
-          <button
-            type="button"
-            class="hud-btn danger-btn"
-            :disabled="(cropShapes.length === 0 && !cropSavedExists) || cropSaving"
-            @click="clearAndDeleteClip"
-          >
-            一键清除还原
-          </button>
-        </div>
+              <div v-if="cropDrawing.isDrawing.value" class="drawing-actions">
+                <n-button size="small" type="primary" style="flex: 1" @click="cropDrawing.finishDrawing()">
+                  <template #icon><n-icon><CheckmarkOutline /></n-icon></template>
+                  完成 ({{ cropDrawing.previewVertexCount.value }})
+                </n-button>
+                <n-button size="small" secondary @click="cropDrawing.stopDrawing(true)">
+                  <template #icon><n-icon><CloseOutline /></n-icon></template>
+                  取消
+                </n-button>
+              </div>
+            </div>
 
-        <div class="crop-note">
-          拖拽角点可直接微调位置，拖边中点可插点；闭合线框不填充灰面，挖洞彻底通透。快捷键：Ctrl+Z 撤销、Delete 删选中顶点、Esc 取消绘制。
-        </div>
-      </div>
+            <!-- 编辑工具栏 -->
+            <div class="tool-row">
+              <n-tooltip>
+                <template #trigger>
+                  <n-button size="tiny" secondary :disabled="!cropDrawing.canUndo.value" @click="cropDrawing.undo()">
+                    <template #icon><n-icon><ArrowUndoOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                撤销 (Ctrl+Z)
+              </n-tooltip>
+              <n-tooltip>
+                <template #trigger>
+                  <n-button size="tiny" secondary :disabled="!cropDrawing.canRedo.value" @click="cropDrawing.redo()">
+                    <template #icon><n-icon><ArrowRedoOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                重做 (Ctrl+Y)
+              </n-tooltip>
+              <n-tooltip>
+                <template #trigger>
+                  <n-button
+                    size="tiny"
+                    secondary
+                    :disabled="cropDrawing.selectedNodeIndex.value === null"
+                    @click="cropDrawing.removeSelectedNode()"
+                  >
+                    <template #icon><n-icon><TrashOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                删除选中顶点 (Delete)
+              </n-tooltip>
+              <n-tooltip>
+                <template #trigger>
+                  <n-button
+                    size="tiny"
+                    :type="cropDrawing.showSegmentLabels.value ? 'primary' : 'default'"
+                    :secondary="!cropDrawing.showSegmentLabels.value"
+                    @click="cropDrawing.toggleSegmentLabels()"
+                  >
+                    <template #icon><n-icon><ScanOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                边长标注开关
+              </n-tooltip>
 
+              <div style="flex: 1"></div>
+
+              <n-popover trigger="click" placement="right-start" :raw="true" :show-arrow="false">
+                <template #trigger>
+                  <n-button size="tiny" quaternary circle>
+                    <template #icon><n-icon size="15"><HelpCircleOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                <div class="glass-popover shortcut-pop">
+                  <div class="popover-title">快捷操作</div>
+                  <div class="shortcut-item"><kbd>Ctrl+Z</kbd><span>撤销上一步</span></div>
+                  <div class="shortcut-item"><kbd>Ctrl+Y</kbd><span>重做</span></div>
+                  <div class="shortcut-item"><kbd>Delete</kbd><span>删除选中顶点</span></div>
+                  <div class="shortcut-item"><kbd>Esc</kbd><span>取消当前绘制</span></div>
+                  <div class="shortcut-item"><kbd>Alt+拖动</kbd><span>升降立体切盒</span></div>
+                  <div class="shortcut-note">实时预览裁剪不修改源成果；如需物理裁切，请在主界面导出真裁剪副本。</div>
+                </div>
+              </n-popover>
+            </div>
+
+            <!-- 形状列表 -->
+            <div class="shape-list">
+              <div v-if="cropShapes.length === 0" class="shape-empty">
+                暂无线框。可使用「保留 / 挖洞」绘制平面区域，或使用「立体盒」精确挖除悬空杂物。
+              </div>
+
+              <div
+                v-for="shape in cropShapes"
+                :key="shape.id"
+                class="shape-item"
+                :class="{
+                  selected: cropDrawing.selectedShapeId.value === shape.id,
+                  hidden: shape.visible === false
+                }"
+                @click="cropDrawing.selectShape(shape.id)"
+              >
+                <n-tag
+                  size="tiny"
+                  :type="shapeTagType(shape)"
+                  :bordered="false"
+                  class="shape-tag"
+                  :title="shape.spatial ? '立体切盒（可在右侧切回平面）' : '点击切换保留/挖洞'"
+                  @click.stop="!shape.spatial && cropDrawing.setShapeMode(shape.id, shape.mode === 'keep_inside' ? 'cut_inside' : 'keep_inside')"
+                >
+                  {{ shapeTagLabel(shape) }}
+                </n-tag>
+
+                <div class="shape-info">
+                  <n-input
+                    v-if="editingShapeId === shape.id"
+                    v-model:value="editingShapeName"
+                    size="tiny"
+                    autofocus
+                    @click.stop
+                    @keyup.enter="commitRenameShape(shape)"
+                    @blur="commitRenameShape(shape)"
+                  />
+                  <span
+                    v-else
+                    class="shape-name"
+                    title="双击重命名"
+                    @dblclick.stop="startRenameShape(shape)"
+                  >
+                    {{ shape.name }}
+                  </span>
+                  <span class="shape-sub">{{ shapeSubtitle(shape) }}</span>
+                </div>
+
+                <div class="shape-actions" @click.stop>
+                  <n-button
+                    quaternary
+                    circle
+                    size="tiny"
+                    :title="shape.visible === false ? '显示' : '隐藏'"
+                    @click="cropDrawing.setShapeVisible(shape.id, shape.visible === false)"
+                  >
+                    <template #icon>
+                      <n-icon size="14">
+                        <EyeOffOutline v-if="shape.visible === false" />
+                        <EyeOutline v-else />
+                      </n-icon>
+                    </template>
+                  </n-button>
+                  <n-button quaternary circle size="tiny" title="定位" @click="focusShape(shape)">
+                    <template #icon><n-icon size="14"><LocateOutline /></n-icon></template>
+                  </n-button>
+                  <n-button
+                    quaternary
+                    circle
+                    size="tiny"
+                    type="error"
+                    title="删除"
+                    @click="cropDrawing.deleteShape(shape.id)"
+                  >
+                    <template #icon><n-icon size="14"><TrashOutline /></n-icon></template>
+                  </n-button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 警告提示 -->
+            <n-alert
+              v-if="cropWarnings.length > 0"
+              type="warning"
+              :show-icon="true"
+              class="crop-alert"
+            >
+              <div v-for="(w, i) in cropWarnings" :key="i" class="alert-line">{{ w }}</div>
+            </n-alert>
+          </div>
+
+          <!-- 底部操作栏 -->
+          <div class="drawer-footer">
+            <n-button
+              type="primary"
+              size="small"
+              style="flex: 1"
+              :loading="cropSaving"
+              :disabled="cropShapes.length === 0 || cropSaving"
+              @click="saveClipToServer"
+            >
+              <template #icon><n-icon><SaveOutline /></n-icon></template>
+              {{ cropSavedExists ? '覆盖保存' : '保存裁剪' }}
+            </n-button>
+
+            <n-dropdown
+              trigger="click"
+              placement="top-end"
+              :options="exportDropdownOptions"
+              @select="onSelectExport"
+            >
+              <n-button size="small" secondary :disabled="cropShapes.length === 0">
+                <template #icon><n-icon><DownloadOutline /></n-icon></template>
+                导出
+              </n-button>
+            </n-dropdown>
+
+            <n-popconfirm
+              positive-text="确认清除"
+              negative-text="取消"
+              @positive-click="clearAndDeleteClip"
+            >
+              <template #trigger>
+                <n-button
+                  size="small"
+                  secondary
+                  type="error"
+                  :disabled="(cropShapes.length === 0 && !cropSavedExists) || cropSaving"
+                  title="清除全部并删除服务端 clip.json"
+                >
+                  <template #icon><n-icon><TrashOutline /></n-icon></template>
+                </n-button>
+              </template>
+              将清除当前所有线框并删除已保存的 clip.json，还原原始预览效果，是否继续？
+            </n-popconfirm>
+          </div>
+        </aside>
+      </transition>
+
+      <!-- ── 3. 右侧选中对象属性检视抽屉 (~272px) ── -->
+      <transition name="slide-right">
+        <aside v-if="selectedShape && !isRawPreview" class="drawer-right glass-panel">
+          <div class="drawer-header">
+            <div class="drawer-title">
+              <n-tag size="tiny" :type="shapeTagType(selectedShape)" :bordered="false">
+                {{ shapeTagLabel(selectedShape) }}
+              </n-tag>
+              <span>属性检视</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 2px">
+              <n-button
+                quaternary
+                circle
+                size="tiny"
+                type="error"
+                title="删除此对象"
+                @click="cropDrawing.deleteShape(selectedShape.id)"
+              >
+                <template #icon><n-icon size="14"><TrashOutline /></n-icon></template>
+              </n-button>
+              <n-button
+                quaternary
+                circle
+                size="tiny"
+                title="关闭检视"
+                @click="cropDrawing.selectShape(null)"
+              >
+                <template #icon><n-icon size="14"><CloseOutline /></n-icon></template>
+              </n-button>
+            </div>
+          </div>
+
+          <div class="drawer-body">
+            <!-- 名称 -->
+            <div class="field-block">
+              <span class="field-label">名称</span>
+              <n-input
+                v-model:value="inspectorName"
+                size="small"
+                placeholder="输入裁剪框名称"
+                @keyup.enter="commitInspectorName"
+                @blur="commitInspectorName"
+              >
+                <template #prefix><n-icon size="13"><CreateOutline /></n-icon></template>
+              </n-input>
+            </div>
+
+            <!-- 空间模式切换 -->
+            <div class="field-block">
+              <span class="field-label">裁剪模式</span>
+              <n-radio-group
+                size="small"
+                :value="selectedShape.spatial ? 'spatial' : 'planar'"
+                class="full-radio"
+                @update:value="onChangeSpatialMode"
+              >
+                <n-radio-button value="planar">平面（全高）</n-radio-button>
+                <n-radio-button value="spatial">空间（立体）</n-radio-button>
+              </n-radio-group>
+            </div>
+
+            <!-- 平面框专属信息 -->
+            <template v-if="!selectedShape.spatial">
+              <div class="field-block">
+                <span class="field-label">作用语义</span>
+                <n-radio-group
+                  size="small"
+                  :value="selectedShape.mode"
+                  class="full-radio"
+                  @update:value="onChangePlanarMode"
+                >
+                  <n-radio-button value="keep_inside">保留框内</n-radio-button>
+                  <n-radio-button value="cut_inside">挖掉框内</n-radio-button>
+                </n-radio-group>
+              </div>
+              <div class="metric-grid">
+                <div class="metric-card">
+                  <span class="metric-label">顶点数</span>
+                  <span class="metric-val">{{ selectedShape.positions?.length || 0 }}</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">面积</span>
+                  <span class="metric-val">{{ (selectedShape.areaSqM || 0).toFixed(1) }} m²</span>
+                </div>
+              </div>
+              <div class="inspector-tip">
+                拖拽角点微调轮廓，拖动边中点插点；切换至「空间（立体）」可按高程精确挖除局部悬空物。
+              </div>
+            </template>
+
+            <!-- 空间立体切盒专属参数 -->
+            <template v-else>
+              <div class="metric-grid">
+                <div class="metric-card">
+                  <span class="metric-label">底高 ASL / AGL</span>
+                  <span class="metric-val">
+                    {{ selectedShape.zRange[0].toFixed(1) }} / {{ selectedAglBottom.toFixed(1) }}m
+                  </span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">顶高 ASL / AGL</span>
+                  <span class="metric-val">
+                    {{ selectedShape.zRange[1].toFixed(1) }} / {{ selectedAglTop.toFixed(1) }}m
+                  </span>
+                </div>
+              </div>
+
+              <div class="dual-input">
+                <div class="field-block">
+                  <span class="field-label">底高 (m)</span>
+                  <n-input-number
+                    size="small"
+                    :value="inspectorZMin"
+                    :step="0.5"
+                    :show-button="false"
+                    @update:value="onUpdateInspectorZMin"
+                  />
+                </div>
+                <div class="field-block">
+                  <span class="field-label">顶高 (m)</span>
+                  <n-input-number
+                    size="small"
+                    :value="inspectorZMax"
+                    :step="0.5"
+                    :show-button="false"
+                    @update:value="onUpdateInspectorZMax"
+                  />
+                </div>
+              </div>
+
+              <div class="field-block">
+                <span class="field-label">整体升降 (m)</span>
+                <div class="pill-row">
+                  <n-button
+                    v-for="d in elevatePresets"
+                    :key="d"
+                    size="tiny"
+                    secondary
+                    @click="onElevatePreset(d)"
+                  >
+                    {{ d > 0 ? `+${d}` : d }}
+                  </n-button>
+                </div>
+                <div class="custom-elevate-row">
+                  <n-input-number
+                    v-model:value="customElevateStep"
+                    size="tiny"
+                    :step="1"
+                    placeholder="步长 m"
+                    style="flex: 1"
+                  >
+                    <template #suffix>m</template>
+                  </n-input-number>
+                  <n-button size="tiny" type="primary" secondary @click="onApplyCustomElevate">
+                    应用
+                  </n-button>
+                </div>
+              </div>
+
+              <template v-if="selectedShape.kind === 'box'">
+                <div class="dual-input">
+                  <div class="field-block">
+                    <span class="field-label">东西长 (m)</span>
+                    <n-input-number
+                      size="small"
+                      :value="inspectorLenM"
+                      :min="0.5"
+                      :step="0.5"
+                      :show-button="false"
+                      @update:value="(v) => onUpdateInspectorSize('len', v)"
+                    />
+                  </div>
+                  <div class="field-block">
+                    <span class="field-label">南北宽 (m)</span>
+                    <n-input-number
+                      size="small"
+                      :value="inspectorWidM"
+                      :min="0.5"
+                      :step="0.5"
+                      :show-button="false"
+                      @update:value="(v) => onUpdateInspectorSize('wid', v)"
+                    />
+                  </div>
+                </div>
+
+                <div class="field-block">
+                  <div class="section-head">
+                    <span class="field-label">旋转角 (Yaw)</span>
+                    <span class="yaw-val">{{ inspectorYawDeg }}°</span>
+                  </div>
+                  <n-slider
+                    :value="inspectorYawDeg"
+                    :min="-180"
+                    :max="180"
+                    :step="1"
+                    :tooltip="false"
+                    @update:value="onUpdateInspectorYaw"
+                  />
+                </div>
+              </template>
+              <div v-else class="metric-grid">
+                <div class="metric-card">
+                  <span class="metric-label">底面顶点</span>
+                  <span class="metric-val">{{ selectedShape.positions?.length || 0 }} 点</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">柱体高度</span>
+                  <span class="metric-val">{{ (selectedShape.zRange[1] - selectedShape.zRange[0]).toFixed(1) }} m</span>
+                </div>
+              </div>
+
+              <div class="inspector-tip">
+                拖顶/底中心圆点调高度，拖角点调水平形状，拖边线平移，<kbd>Alt</kbd>+拖整体升降；右键可删顶点或删框。
+              </div>
+            </template>
+
+            <n-divider style="margin: 4px 0" />
+
+            <!-- 生效图层开关 -->
+            <div class="field-block">
+              <span class="field-label">生效图层（全局）</span>
+              <div class="target-grid">
+                <div class="target-row" :class="{ disabled: !meta?.hasModel }">
+                  <span>倾斜模型</span>
+                  <n-switch
+                    v-model:value="cropTargets.mesh"
+                    size="small"
+                    :disabled="!meta?.hasModel"
+                    @update:value="applyAllLayerClips"
+                  />
+                </div>
+                <div class="target-row" :class="{ disabled: !meta?.hasPointCloud }">
+                  <span>点云</span>
+                  <n-switch
+                    v-model:value="cropTargets.pointCloud"
+                    size="small"
+                    :disabled="!meta?.hasPointCloud"
+                    @update:value="applyAllLayerClips"
+                  />
+                </div>
+                <div class="target-row" :class="{ disabled: !meta?.hasSplat }">
+                  <span>高斯泼溅</span>
+                  <n-switch
+                    v-model:value="cropTargets.splat"
+                    size="small"
+                    :disabled="!meta?.hasSplat"
+                    @update:value="applyAllLayerClips"
+                  />
+                </div>
+                <div class="target-row">
+                  <span>地形/底图</span>
+                  <n-switch
+                    v-model:value="cropTargets.terrain"
+                    size="small"
+                    @update:value="applyAllLayerClips"
+                  />
+                </div>
+              </div>
+              <div v-if="hasVisibleSpatialBoxes" class="sub-hint">
+                立体盒不作用于 2.5D 地形与正射 DOM。
+              </div>
+            </div>
+
+            <!-- 高斯全局 Z 范围 -->
+            <div v-if="meta?.hasSplat && cropTargets.splat && cropActive" class="field-block">
+              <div class="section-head">
+                <span class="field-label">高斯全局高程</span>
+                <span class="yaw-val">{{ cropZMin.toFixed(0) }} ~ {{ cropZMax.toFixed(0) }}m</span>
+              </div>
+              <n-slider
+                v-model:value="splatZRangeModel"
+                range
+                :min="cropZBound.min"
+                :max="cropZBound.max"
+                :step="0.5"
+                :tooltip="false"
+              />
+            </div>
+          </div>
+        </aside>
+      </transition>
+
+      <!-- ── 右键上下文菜单（删除顶点 / 删除裁剪框） ── -->
+      <n-dropdown
+        placement="bottom-start"
+        trigger="manual"
+        :x="ctxMenu.x"
+        :y="ctxMenu.y"
+        :options="ctxMenuOptions"
+        :show="ctxMenu.show"
+        :on-clickoutside="() => (ctxMenu.show = false)"
+        @select="onSelectCtxMenu"
+      />
+
+      <!-- ── 底部提示与声明 ── -->
       <div v-if="showSplat" class="splat-disclaimer">
         高斯泼溅仅供可视化展示 · 不可量测、非测绘成果
       </div>
 
       <div class="viewer-hint">
-        {{ cropDrawing.isDrawing.value ? (cropDrawing.drawMode.value === 'rectangle' ? '画矩形：左键定对角点 · 右键/Esc 取消' : '画多边形：左键加点 · 右键/双击闭合 · Backspace 撤点 · Esc 取消') : (orbitMode ? '左键围绕旋转 · 滚轮缩放 · 右键 / Shift+左键平移' : '地图漫游：左键拖动 · 滚轮缩放 · 中键 / Ctrl+左键旋转') }}（127.0.0.1 本地回环）
+        {{ bottomHintText }} · 127.0.0.1
       </div>
 
+      <!-- ── Ion Token 弹窗 ── -->
       <n-modal v-model:show="showTokenModal" preset="card" title="配置 Cesium Ion Token（全球地形）" style="width: 440px">
-        <div style="font-size: 12px; color: #98989d; margin-bottom: 10px; line-height: 1.5">
+        <div class="modal-desc">
           全球地形（Cesium World Terrain）需要你自己的 Cesium Ion Access Token。Token 仅保存在本机浏览器 localStorage，不会写入仓库或上传服务器。
         </div>
-        <n-input v-model:value="tokenInput" type="password" show-password-on="click" placeholder="粘贴 Cesium Ion Token..." @keyup.enter="confirmIonToken" />
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px">
+        <n-input
+          v-model:value="tokenInput"
+          type="password"
+          show-password-on="click"
+          placeholder="粘贴 Cesium Ion Token..."
+          @keyup.enter="confirmIonToken"
+        />
+        <div class="modal-actions">
           <n-button size="small" quaternary @click="clearSavedIonToken">清空已存</n-button>
           <n-button size="small" @click="showTokenModal = false">取消</n-button>
           <n-button size="small" type="primary" :disabled="!tokenInput.trim()" @click="confirmIonToken">保存并加载</n-button>
         </div>
       </n-modal>
+
+      <!-- 初始化加载遮罩 -->
+      <div v-if="loading" class="loading-pill">
+        <n-spin size="small" />
+        <span>{{ statusText }}</span>
+      </div>
     </div>
   </n-config-provider>
 </template>
@@ -1698,86 +2372,407 @@ onBeforeUnmount(() => {
   display: none !important;
 }
 
-.viewer-hud {
+/* ── 顶部极简毛玻璃栏 ── */
+.top-bar {
   position: fixed;
-  top: 14px;
-  left: 14px;
-  z-index: 20;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  background: rgba(28, 28, 30, 0.86);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f5f5f7;
-  font-size: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: rgba(24, 24, 28, 0.84);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  max-width: calc(100vw - 24px);
 }
 
-.hud-brand,
-.hud-controls {
+.top-group {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.hud-title {
+.brand-title {
+  font-size: 13px;
   font-weight: 600;
+  color: #f5f5f7;
+  letter-spacing: 0.2px;
 }
 
-.hud-uuid {
+.uuid-tag {
   font-family: Consolas, monospace;
   font-size: 11px;
   color: #98989d;
 }
 
-.hud-btn {
-  height: 25px;
-  padding: 0 10px;
-  border-radius: 6px;
+.bar-divider {
+  margin: 0 2px;
+  height: 16px;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+.status-tag {
+  flex-shrink: 0;
+  cursor: default;
+}
+
+/* ── 弹层与毛玻璃抽屉 ── */
+.glass-popover {
+  width: 224px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(26, 26, 30, 0.94);
+  backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
   color: #f5f5f7;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover-title {
   font-size: 11.5px;
-  font-family: inherit;
-  display: inline-flex;
+  font-weight: 600;
+  color: #98989d;
+  margin-bottom: 2px;
+}
+
+.layer-row,
+.target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #e5e5ea;
+}
+
+.layer-row.disabled,
+.target-row.disabled {
+  opacity: 0.42;
+}
+
+.glass-panel {
+  position: fixed;
+  top: 64px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: rgba(24, 24, 28, 0.88);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.46);
+  color: #f5f5f7;
+  max-height: calc(100vh - 110px);
+  overflow: hidden;
+}
+
+.drawer-left {
+  left: 14px;
+  width: 304px;
+}
+
+.drawer-right {
+  right: 14px;
+  width: 272px;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.drawer-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.drawer-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* ── 左侧抽屉内部 ── */
+.section-block,
+.field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.section-label,
+.field-label {
+  font-size: 11.5px;
+  color: #98989d;
+}
+
+.draw-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.draw-btn-grid :deep(.n-button) {
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.drawing-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tool-row {
+  display: flex;
   align-items: center;
   gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.shape-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.shape-empty {
+  padding: 16px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #8e8e93;
+  text-align: center;
+}
+
+.shape-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.035);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.shape-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.shape-item.selected {
+  border-color: rgba(10, 132, 255, 0.72);
+  background: rgba(10, 132, 255, 0.13);
+}
+
+.shape-item.hidden {
+  opacity: 0.5;
+}
+
+.shape-tag {
+  flex-shrink: 0;
   cursor: pointer;
 }
 
-.hud-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+.shape-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.hud-btn.active {
-  background: #0a84ff;
-  border-color: transparent;
-  color: #ffffff;
+.shape-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: #f5f5f7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.hud-btn.danger-btn:not(:disabled) {
-  color: #ff6961;
-  border-color: rgba(255, 69, 58, 0.35);
+.shape-sub {
+  font-size: 10.5px;
+  color: #98989d;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.hud-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+.shape-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
 }
 
-.hud-status {
+.crop-alert {
   font-size: 11px;
-  color: #30d158;
+  padding: 6px 8px;
 }
 
-.hud-status.err {
-  color: #ff453a;
+.alert-line {
+  line-height: 1.4;
 }
 
+.shortcut-pop {
+  width: 230px;
+}
+
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #e5e5ea;
+}
+
+.shortcut-pop kbd,
+.inspector-tip kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+}
+
+.shortcut-note {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #8e8e93;
+}
+
+/* ── 右侧属性检视 ── */
+.full-radio {
+  display: flex;
+  width: 100%;
+}
+
+.full-radio :deep(.n-radio-button) {
+  flex: 1;
+  text-align: center;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.metric-label {
+  font-size: 10px;
+  color: #8e8e93;
+}
+
+.metric-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f5f5f7;
+  font-variant-numeric: tabular-nums;
+}
+
+.dual-input {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pill-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.pill-row :deep(.n-button) {
+  padding: 0;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.custom-elevate-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.yaw-val {
+  font-size: 11px;
+  font-weight: 500;
+  color: #e5e5ea;
+  font-variant-numeric: tabular-nums;
+}
+
+.target-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+}
+
+.sub-hint,
+.inspector-tip {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #8e8e93;
+}
+
+.inspector-tip {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, 0.09);
+  border: 1px solid rgba(10, 132, 255, 0.22);
+  color: #b7d7ff;
+}
+
+/* ── 底部提示与声明 ── */
 .viewer-hint {
   position: fixed;
   bottom: 12px;
@@ -1786,9 +2781,10 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   border-radius: 8px;
   font-size: 11px;
-  background: rgba(28, 28, 30, 0.72);
-  color: #98989d;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(24, 24, 28, 0.78);
+  color: rgba(245, 245, 247, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(8px);
 }
 
 .splat-disclaimer {
@@ -1806,224 +2802,55 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(8px);
 }
 
-.crop-panel {
+.loading-pill {
   position: fixed;
-  top: 62px;
-  left: 14px;
-  z-index: 20;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 40;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(24, 24, 28, 0.9);
-  backdrop-filter: blur(14px);
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.88);
+  backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #f5f5f7;
-  font-size: 11.5px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
-  width: 500px;
-  max-width: calc(100vw - 28px);
-  max-height: calc(100vh - 116px);
-  overflow-y: auto;
+  font-size: 12.5px;
 }
 
-.crop-banner {
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: rgba(10, 132, 255, 0.14);
-  border: 1px solid rgba(10, 132, 255, 0.32);
-  color: #9ecbff;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.crop-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.crop-label {
+.modal-desc {
+  font-size: 12px;
   color: #98989d;
-  font-size: 11px;
+  margin-bottom: 10px;
+  line-height: 1.5;
 }
 
-.crop-meta {
-  font-size: 11px;
-  color: #aeaeb2;
-  margin-left: auto;
-}
-
-.crop-divider {
-  width: 1px;
-  height: 16px;
-  background: rgba(255, 255, 255, 0.14);
-  margin: 0 2px;
-}
-
-.crop-layers {
-  gap: 10px;
-}
-
-.crop-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  color: #e5e5ea;
-  font-size: 11.5px;
-}
-
-.crop-check input:disabled + span {
-  opacity: 0.4;
-}
-
-.crop-sliders label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-  color: #d1d1d6;
-}
-
-.crop-sliders input[type='range'] {
-  width: 120px;
-}
-
-.crop-list {
+.modal-actions {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  max-height: 185px;
-  overflow-y: auto;
-  padding-right: 2px;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
 
-.crop-empty {
-  padding: 10px;
-  border-radius: 6px;
-  border: 1px dashed rgba(255, 255, 255, 0.14);
-  color: #8e8e93;
-  font-size: 11px;
-  text-align: center;
-  line-height: 1.45;
+/* ── 抽屉滑动动画 ── */
+.slide-left-enter-active,
+.slide-left-leave-active,
+.slide-right-enter-active,
+.slide-right-leave-active {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
 
-.crop-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.04);
-  cursor: pointer;
+.slide-left-enter-from,
+.slide-left-leave-to {
+  opacity: 0;
+  transform: translateX(-16px);
 }
 
-.crop-item.selected {
-  border-color: rgba(10, 132, 255, 0.7);
-  background: rgba(10, 132, 255, 0.12);
-}
-
-.crop-item.hidden {
-  opacity: 0.55;
-}
-
-.crop-item-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.crop-item-name {
-  font-weight: 500;
-  color: #f5f5f7;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.crop-item-sub {
-  font-size: 10.5px;
-  color: #98989d;
-  font-variant-numeric: tabular-nums;
-}
-
-.rename-input {
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid #0a84ff;
-  background: rgba(0, 0, 0, 0.45);
-  color: #ffffff;
-  font-size: 11.5px;
-  outline: none;
-}
-
-.mode-tag {
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 4px;
-  border: none;
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-  color: #111114;
-}
-
-.mode-tag.keep_inside {
-  background: #30d158;
-}
-
-.mode-tag.cut_inside {
-  background: #ff9f0a;
-}
-
-.mini-btn {
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #d1d1d6;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-
-.mini-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.mini-btn.danger:hover {
-  color: #ff6961;
-  border-color: rgba(255, 69, 58, 0.45);
-}
-
-.crop-warnings {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(255, 159, 10, 0.12);
-  border: 1px solid rgba(255, 159, 10, 0.35);
-  color: #ffd60a;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.crop-actions {
-  padding-top: 2px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.crop-note {
-  font-size: 10.5px;
-  line-height: 1.45;
-  color: #8e8e93;
+.slide-right-enter-from,
+.slide-right-leave-to {
+  opacity: 0;
+  transform: translateX(16px);
 }
 </style>

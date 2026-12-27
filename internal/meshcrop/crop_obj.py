@@ -202,10 +202,91 @@ def load_clip_geoms(clip_json_path: str, lat0: float, lon0: float, alt0: float):
         enu = (ecef - origin_ecef) @ R.T
         return [(float(p[0]), float(p[1])) for p in enu]
 
+    def parse_spatial_obb(sh):
+        box_cfg = sh.get("box")
+        if not isinstance(box_cfg, dict):
+            return None
+        center_lla = box_cfg.get("centerLonLatHeight") or []
+        half = box_cfg.get("halfExtents") or []
+        yaw = float(box_cfg.get("yawRad", 0.0))
+        if len(center_lla) != 3 or len(half) != 3:
+            return None
+        lon, lat, h = float(center_lla[0]), float(center_lla[1]), float(center_lla[2])
+        he, hn, hu = float(half[0]), float(half[1]), float(half[2])
+        if not all(math.isfinite(v) for v in (lon, lat, h, he, hn, hu, yaw)) or he <= 0 or hn <= 0 or hu <= 0:
+            return None
+        cx, cy, cz = t_lla_ecef.transform(lon, lat, h)
+        center_enu = (np.array([cx, cy, cz], dtype=np.float64) - origin_ecef) @ R.T
+        _, R_box = ecef_enu_frame(lat, lon, h)
+        M = R @ R_box.T
+        e_ax, n_ax, u_ax = M[:, 0], M[:, 1], M[:, 2]
+        c_y, s_y = math.cos(yaw), math.sin(yaw)
+        bx = c_y * e_ax + s_y * n_ax
+        by = -s_y * e_ax + c_y * n_ax
+        bz = u_ax
+        axes = np.vstack([bx, by, bz])  # rows: local X, Y, Z unit vectors in mesh ENU
+        half_arr = np.array([he, hn, hu], dtype=np.float64)
+        ext = np.abs(axes).T @ half_arr
+        return {
+            "center": center_enu,
+            "half": half_arr,
+            "axes": axes,
+            "aabb_min": center_enu - ext,
+            "aabb_max": center_enu + ext,
+        }
+
+    def parse_spatial_prism(sh):
+        if sh.get("kind") != "prism":
+            return None
+        ring = sh.get("wgs84Polygon") or []
+        zr = sh.get("zRange") or []
+        if len(ring) < 3 or len(zr) < 2:
+            return None
+        z0, z1 = float(zr[0]), float(zr[1])
+        if not (math.isfinite(z0) and math.isfinite(z1) and z1 > z0):
+            return None
+        pts = to_enu_xy(ring)
+        if len(pts) < 3:
+            return None
+        poly = Polygon(pts)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty:
+            return None
+        lons = [float(p[0]) for p in ring if len(p) >= 2]
+        lats = [float(p[1]) for p in ring if len(p) >= 2]
+        clon, clat = sum(lons) / len(lons), sum(lats) / len(lats)
+        bx0, by0, bz0 = t_lla_ecef.transform(clon, clat, z0)
+        bx1, by1, bz1 = t_lla_ecef.transform(clon, clat, z1)
+        ez0 = float(((np.array([bx0, by0, bz0]) - origin_ecef) @ R.T)[2])
+        ez1 = float(((np.array([bx1, by1, bz1]) - origin_ecef) @ R.T)[2])
+        z_min, z_max = (ez0, ez1) if ez1 >= ez0 else (ez1, ez0)
+        minx, miny, maxx, maxy = poly.bounds
+        return {
+            "kind": "prism",
+            "poly": poly,
+            "boundary": poly.boundary,
+            "z_min": z_min,
+            "z_max": z_max,
+            "aabb_min": np.array([minx, miny, z_min], dtype=np.float64),
+            "aabb_max": np.array([maxx, maxy, z_max], dtype=np.float64),
+        }
+
     keeps = []
     cuts = []
+    spatial_boxes = []
     for sh in cf.get("shapes", []):
         if sh.get("visible") is False:
+            continue
+        if sh.get("spatial") is True:
+            if sh.get("kind") == "prism":
+                pr = parse_spatial_prism(sh)
+                if pr is not None:
+                    spatial_boxes.append(pr)
+            else:
+                obb = parse_spatial_obb(sh)
+                if obb is not None:
+                    spatial_boxes.append(obb)
             continue
         ring = sh.get("wgs84Polygon") or []
         if len(ring) < 3:
@@ -224,12 +305,12 @@ def load_clip_geoms(clip_json_path: str, lat0: float, lon0: float, alt0: float):
         elif mode == "cut_inside":
             cuts.append(poly)
 
-    if not keeps and not cuts:
-        raise ValueError("clip.json 中没有有效可见的裁剪多边形")
+    if not keeps and not cuts and not spatial_boxes:
+        raise ValueError("clip.json 中没有有效可见的裁剪多边形或空间立体盒")
 
     keep_geom = unary_union(keeps) if keeps else None
     cut_geom = unary_union(cuts) if cuts else None
-    return keep_geom, cut_geom
+    return keep_geom, cut_geom, spatial_boxes
 
 
 def load_obj_arrays(input_obj: str):
@@ -371,13 +452,245 @@ def stage_material_files(src_obj: str, dst_dir: str) -> None:
                     link_or_copy(src_tex, dst_tex)
 
 
+_OBB_PLANES = (
+    (0, 1.0),
+    (0, -1.0),
+    (1, 1.0),
+    (1, -1.0),
+    (2, 1.0),
+    (2, -1.0),
+)
+
+
+def _poly_hits_obb_aabb(pts_enu: np.ndarray, obb: dict, eps: float = 1e-6) -> bool:
+    pmin = pts_enu.min(axis=0)
+    pmax = pts_enu.max(axis=0)
+    amin = obb["aabb_min"]
+    amax = obb["aabb_max"]
+    return bool(
+        pmax[0] >= amin[0] - eps and pmin[0] <= amax[0] + eps
+        and pmax[1] >= amin[1] - eps and pmin[1] <= amax[1] + eps
+        and pmax[2] >= amin[2] - eps and pmin[2] <= amax[2] + eps
+    )
+
+
+def _split_poly_by_local_plane(verts, axis: int, sign: float, half_ext: float, eps: float = 1e-9):
+    """按单个 OBB 面 (sign * p_loc[axis] - half_ext = 0) 将凸多边形精确拆分为外侧(>=0)与内侧(<=0)。
+    顶点格式: (p_enu[3], p_loc[3], u, v, w)。
+    """
+    n = len(verts)
+    if n < 3:
+        return None, None
+    vals = [sign * v[1][axis] - half_ext for v in verts]
+    if all(val >= -eps for val in vals):
+        return verts, None
+    if all(val <= eps for val in vals):
+        return None, verts
+
+    out_poly = []
+    in_poly = []
+    for i in range(n):
+        j = (i + 1) % n
+        vi, vj = verts[i], verts[j]
+        di, dj = vals[i], vals[j]
+        if di >= -eps:
+            out_poly.append(vi)
+        if di <= eps:
+            in_poly.append(vi)
+        if (di > eps and dj < -eps) or (di < -eps and dj > eps):
+            t = di / (di - dj)
+            t = max(0.0, min(1.0, t))
+            inter = (
+                vi[0] + t * (vj[0] - vi[0]),
+                vi[1] + t * (vj[1] - vi[1]),
+                vi[2] + t * (vj[2] - vi[2]),
+                vi[3] + t * (vj[3] - vi[3]),
+                vi[4] + t * (vj[4] - vi[4]),
+            )
+            out_poly.append(inter)
+            in_poly.append(inter)
+    return (out_poly if len(out_poly) >= 3 else None), (in_poly if len(in_poly) >= 3 else None)
+
+
+def _tri_area_3d(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray) -> float:
+    return 0.5 * float(np.linalg.norm(np.cross(p1 - p0, p2 - p0)))
+
+
+def subtract_obb_from_bary_tri(p0, p1, p2, w0, w1, w2, obb: dict, eps: float = 1e-9):
+    """从单个三角形中减去一个 3D OBB，返回位于 OBB 外部的不重叠子三角形列表。
+    每个输出元素为 ((pos0,pos1,pos2), (uvw0,uvw1,uvw2))，保证重心坐标线性插值零畸变、无 NaN。
+    """
+    pts = np.vstack([p0, p1, p2])
+    if not _poly_hits_obb_aabb(pts, obb, eps=1e-6):
+        return [((p0, p1, p2), (w0, w1, w2))]
+
+    center = obb["center"]
+    axes_t = obb["axes"].T
+    half = obb["half"]
+    verts = [
+        (p0, (p0 - center) @ axes_t, w0[0], w0[1], w0[2]),
+        (p1, (p1 - center) @ axes_t, w1[0], w1[1], w1[2]),
+        (p2, (p2 - center) @ axes_t, w2[0], w2[1], w2[2]),
+    ]
+
+    # 快速外包判断：所有顶点都在任意一个面的外侧 -> 整面保留
+    for axis, sign in _OBB_PLANES:
+        d = float(half[axis])
+        if all(sign * v[1][axis] >= d - eps for v in verts):
+            return [((p0, p1, p2), (w0, w1, w2))]
+
+    outside_polys = []
+    inside_rem = verts
+    for axis, sign in _OBB_PLANES:
+        if not inside_rem or len(inside_rem) < 3:
+            break
+        out_p, in_p = _split_poly_by_local_plane(inside_rem, axis, sign, float(half[axis]), eps=eps)
+        if out_p is not None:
+            outside_polys.append(out_p)
+        inside_rem = in_p
+
+    out_tris = []
+    for poly in outside_polys:
+        a = poly[0]
+        for k in range(1, len(poly) - 1):
+            b, c = poly[k], poly[k + 1]
+            if _tri_area_3d(a[0], b[0], c[0]) <= 1e-10:
+                continue
+            out_tris.append(((a[0], b[0], c[0]), ((a[2], a[3], a[4]), (b[2], b[3], b[4]), (c[2], c[3], c[4]))))
+    return out_tris
+
+
+def _split_poly_by_z_plane(poly, z_plane: float, keep_above: bool, eps: float = 1e-9):
+    """按水平面 z = z_plane 将带重心坐标的 3D 多边形拆为两半；返回 (keep_poly, other_poly)。"""
+    n = len(poly)
+    out_a = []
+    out_b = []
+    for i in range(n):
+        vi = poly[i]
+        vj = poly[(i + 1) % n]
+        di = (vi[0][2] - z_plane) if keep_above else (z_plane - vi[0][2])
+        dj = (vj[0][2] - z_plane) if keep_above else (z_plane - vj[0][2])
+        in_a = di >= -eps
+        in_b = di <= eps
+        if in_a:
+            out_a.append(vi)
+        if in_b:
+            out_b.append(vi)
+        if (di > eps and dj < -eps) or (di < -eps and dj > eps):
+            t = di / (di - dj)
+            pos = vi[0] + t * (vj[0] - vi[0])
+            inter = (
+                pos,
+                vi[1] + t * (vj[1] - vi[1]),
+                vi[2] + t * (vj[2] - vi[2]),
+                vi[3] + t * (vj[3] - vi[3]),
+            )
+            out_a.append(inter)
+            out_b.append(inter)
+    return (out_a if len(out_a) >= 3 else None), (out_b if len(out_b) >= 3 else None)
+
+
+def _fan_triangulate_bary(poly):
+    out = []
+    a = poly[0]
+    for k in range(1, len(poly) - 1):
+        b, c = poly[k], poly[k + 1]
+        if _tri_area_3d(a[0], b[0], c[0]) <= 1e-10:
+            continue
+        out.append(((a[0], b[0], c[0]), ((a[1], a[2], a[3]), (b[1], b[2], b[3]), (c[1], c[2], c[3]))))
+    return out
+
+
+def subtract_prism_from_bary_tri(p0, p1, p2, w0, w1, w2, prism: dict, eps: float = 1e-9):
+    """从单个三角形中精确减去一个 N 边形水平立体棱柱（底面多边形 + z_min ~ z_max）。"""
+    pts = np.vstack([p0, p1, p2])
+    if np.any(np.max(pts, axis=0) < prism["aabb_min"] - 1e-6) or np.any(np.min(pts, axis=0) > prism["aabb_max"] + 1e-6):
+        return [((p0, p1, p2), (w0, w1, w2))]
+
+    z_min = float(prism["z_min"])
+    z_max = float(prism["z_max"])
+    poly_2d = prism["poly"]
+    verts = [(p0, w0[0], w0[1], w0[2]), (p1, w1[0], w1[1], w1[2]), (p2, w2[0], w2[1], w2[2])]
+
+    # 拆分为: 低于 z_min (保留) / 高于 z_max (保留) / [z_min, z_max] 中层 (减去 2D 多边形)
+    low_p, rest_p = _split_poly_by_z_plane(verts, z_min, keep_above=False, eps=eps)
+    high_p, mid_p = (_split_poly_by_z_plane(rest_p, z_max, keep_above=True, eps=eps) if rest_p else (None, None))
+
+    out_tris = []
+    if low_p:
+        out_tris.extend(_fan_triangulate_bary(low_p))
+    if high_p:
+        out_tris.extend(_fan_triangulate_bary(high_p))
+    if mid_p:
+        for (mp0, mp1, mp2), (mw0, mw1, mw2) in _fan_triangulate_bary(mid_p):
+            t2d = Polygon([(mp0[0], mp0[1]), (mp1[0], mp1[1]), (mp2[0], mp2[1])])
+            area2 = abs((mp1[0] - mp0[0]) * (mp2[1] - mp0[1]) - (mp2[0] - mp0[0]) * (mp1[1] - mp0[1]))
+            if area2 < 1e-10:
+                cx = (mp0[0] + mp1[0] + mp2[0]) / 3.0
+                cy = (mp0[1] + mp1[1] + mp2[1]) / 3.0
+                if not shapely.contains_xy(poly_2d, cx, cy):
+                    out_tris.append(((mp0, mp1, mp2), (mw0, mw1, mw2)))
+                continue
+            diff = t2d.difference(poly_2d)
+            if diff.is_empty:
+                continue
+            if isinstance(diff, Polygon) and len(diff.interiors) == 0 and abs(diff.area - t2d.area) <= t2d.area * 1e-6:
+                out_tris.append(((mp0, mp1, mp2), (mw0, mw1, mw2)))
+                continue
+            for part in iter_polygons(diff):
+                for ta, tb, tc in triangulate_polygon(part):
+                    bwa = barycentric_weights(ta[0], ta[1], mp0[0], mp0[1], mp1[0], mp1[1], mp2[0], mp2[1])
+                    bwb = barycentric_weights(tb[0], tb[1], mp0[0], mp0[1], mp1[0], mp1[1], mp2[0], mp2[1])
+                    bwc = barycentric_weights(tc[0], tc[1], mp0[0], mp0[1], mp1[0], mp1[1], mp2[0], mp2[1])
+                    if bwa is None or bwb is None or bwc is None:
+                        continue
+                    def interp_pos_w(bw):
+                        pos = bw[0] * mp0 + bw[1] * mp1 + bw[2] * mp2
+                        w = (
+                            bw[0] * mw0[0] + bw[1] * mw1[0] + bw[2] * mw2[0],
+                            bw[0] * mw0[1] + bw[1] * mw1[1] + bw[2] * mw2[1],
+                            bw[0] * mw0[2] + bw[1] * mw1[2] + bw[2] * mw2[2],
+                        )
+                        return pos, w
+                    pa, wa = interp_pos_w(bwa)
+                    pb, wb = interp_pos_w(bwb)
+                    pc, wc = interp_pos_w(bwc)
+                    if _tri_area_3d(pa, pb, pc) > 1e-10:
+                        out_tris.append(((pa, pb, pc), (wa, wb, wc)))
+    return out_tris
+
+
+def subtract_obbs_from_tri(p0, p1, p2, w0, w1, w2, spatial_boxes):
+    """依次从三角形中减去全部空间立体几何（OBB 盒与 N 边形立体棱柱），返回剩余子三角形与是否发生过裁剪。"""
+    tris = [((p0, p1, p2), (w0, w1, w2))]
+    modified = False
+    for vol in spatial_boxes:
+        next_tris = []
+        is_prism = vol.get("kind") == "prism"
+        for (tp0, tp1, tp2), (tw0, tw1, tw2) in tris:
+            res = (
+                subtract_prism_from_bary_tri(tp0, tp1, tp2, tw0, tw1, tw2, vol)
+                if is_prism
+                else subtract_obb_from_bary_tri(tp0, tp1, tp2, tw0, tw1, tw2, vol)
+            )
+            if len(res) != 1 or res[0][0][0] is not tp0:
+                modified = True
+            next_tris.extend(res)
+        tris = next_tris
+        if not tris:
+            return [], True
+    return tris, modified
+
+
 def crop_obj(
     src_obj: str,
     dst_obj: str,
     utm_to_enu,
     keep_geom,
     cut_geom,
+    spatial_boxes=None,
 ):
+    spatial_boxes = spatial_boxes or []
     t0 = time.time()
     log("正在读取源网格顶点与贴图坐标...")
     v_raw, vt_arr, vn_raw = load_obj_arrays(src_obj)
@@ -405,19 +718,24 @@ def crop_obj(
     maxx, maxy = float(np.max(v_enu[:, 0])), float(np.max(v_enu[:, 1]))
     mesh_box = box(minx - 1.0, miny - 1.0, maxx + 1.0, maxy + 1.0)
 
+    has_planar = keep_geom is not None or cut_geom is not None
     if keep_geom is not None and cut_geom is not None:
         target_geom = keep_geom.difference(cut_geom)
     elif keep_geom is not None:
         target_geom = keep_geom
-    else:
+    elif cut_geom is not None:
         target_geom = mesh_box.difference(cut_geom)
+    else:
+        target_geom = None
 
-    if target_geom.is_empty:
-        raise ValueError("裁剪后有效区域为空，请检查线框范围")
-
-    shapely.prepare(target_geom)
-    target_boundary = target_geom.boundary
-    shapely.prepare(target_boundary)
+    if has_planar:
+        if target_geom.is_empty:
+            raise ValueError("裁剪后有效区域为空，请检查线框范围")
+        shapely.prepare(target_geom)
+        target_boundary = target_geom.boundary
+        shapely.prepare(target_boundary)
+    else:
+        target_boundary = None
 
     # 预解析全部原始三角面并保留材质/分组标记
     used_v = np.zeros(n_orig_v, dtype=bool)
@@ -440,40 +758,34 @@ def crop_obj(
         if c[2] >= 0:
             used_vn[c[2]] = True
 
-    def add_interp_vertex(px, py, c0, c1, c2):
+    def add_bary_vertex(px, py, pz, u, v, w, c0, c1, c2):
         # 吸附到已有原始顶点以减少重复插值顶点
         a = v_enu[c0[0]]
         b = v_enu[c1[0]]
         c = v_enu[c2[0]]
         for orig_p, orig_c in ((a, c0), (b, c1), (c, c2)):
-            if abs(px - orig_p[0]) < 1e-6 and abs(py - orig_p[1]) < 1e-6:
+            if abs(px - orig_p[0]) < 1e-6 and abs(py - orig_p[1]) < 1e-6 and abs(pz - orig_p[2]) < 1e-6:
                 mark_orig(orig_c)
                 return orig_c
 
-        key = (round(px, 5), round(py, 5), c0[1] >= 0, c0[2] >= 0)
+        key = (round(px, 5), round(py, 5), round(pz, 5), c0[1] >= 0, c0[2] >= 0)
         cached = interp_cache.get(key)
         if cached is not None:
             return cached
 
-        bw = barycentric_weights(px, py, a[0], a[1], b[0], b[1], c[0], c[1])
-        if bw is None:
-            mark_orig(c0)
-            return c0
-        u, v, w = bw
-        u = max(0.0, min(1.0, u))
-        v = max(0.0, min(1.0, v))
-        w = max(0.0, min(1.0, w))
+        u = max(0.0, min(1.0, float(u)))
+        v = max(0.0, min(1.0, float(v)))
+        w = max(0.0, min(1.0, float(w)))
         s = u + v + w
         if s > 0:
             u /= s
             v /= s
             w /= s
 
-        pz = u * a[2] + v * b[2] + w * c[2]
         new_vi = n_orig_v + (len(new_v_buf) // 3)
-        new_v_buf.append(px)
-        new_v_buf.append(py)
-        new_v_buf.append(pz)
+        new_v_buf.append(float(px))
+        new_v_buf.append(float(py))
+        new_v_buf.append(float(pz))
 
         new_vti = -1
         if c0[1] >= 0 and c1[1] >= 0 and c2[1] >= 0:
@@ -502,7 +814,74 @@ def crop_obj(
         interp_cache[key] = res
         return res
 
-    log(f"源网格共 {n_orig_v} 顶点，开始按多边形裁剪三角面...")
+    def add_interp_vertex(px, py, c0, c1, c2):
+        a = v_enu[c0[0]]
+        b = v_enu[c1[0]]
+        c = v_enu[c2[0]]
+        bw = barycentric_weights(px, py, a[0], a[1], b[0], b[1], c[0], c[1])
+        if bw is None:
+            mark_orig(c0)
+            return c0
+        u, v, w = bw
+        u = max(0.0, min(1.0, u))
+        v = max(0.0, min(1.0, v))
+        w = max(0.0, min(1.0, w))
+        s = u + v + w
+        if s > 0:
+            u /= s
+            v /= s
+            w /= s
+        pz = u * a[2] + v * b[2] + w * c[2]
+        return add_bary_vertex(px, py, pz, u, v, w, c0, c1, c2)
+
+    def emit_with_obbs(fout_faces, c0, c1, c2, orig_keep=True, tri_override=None):
+        nonlocal kept_orig, clipped_emitted, dropped
+        if not spatial_boxes:
+            if tri_override is None:
+                mark_orig(c0)
+                mark_orig(c1)
+                mark_orig(c2)
+                fout_faces.write(f"F {c0[0]} {c0[1]} {c0[2]} {c1[0]} {c1[1]} {c1[2]} {c2[0]} {c2[1]} {c2[2]}\n")
+                if orig_keep:
+                    kept_orig += 1
+                else:
+                    clipped_emitted += 1
+                return True
+            return False
+
+        if tri_override is None:
+            pa, pb, pc = v_enu[c0[0]], v_enu[c1[0]], v_enu[c2[0]]
+            wa, wb, wc = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+        else:
+            (pa, pb, pc), (wa, wb, wc) = tri_override
+
+        rem_tris, modified = subtract_obbs_from_tri(pa, pb, pc, wa, wb, wc, spatial_boxes)
+        if not rem_tris:
+            dropped += 1
+            return False
+        if not modified and tri_override is None:
+            mark_orig(c0)
+            mark_orig(c1)
+            mark_orig(c2)
+            fout_faces.write(f"F {c0[0]} {c0[1]} {c0[2]} {c1[0]} {c1[1]} {c1[2]} {c2[0]} {c2[1]} {c2[2]}\n")
+            kept_orig += 1
+            return True
+
+        emitted = False
+        for (tp0, tp1, tp2), (tw0, tw1, tw2) in rem_tris:
+            oc0 = add_bary_vertex(tp0[0], tp0[1], tp0[2], tw0[0], tw0[1], tw0[2], c0, c1, c2)
+            oc1 = add_bary_vertex(tp1[0], tp1[1], tp1[2], tw1[0], tw1[1], tw1[2], c0, c1, c2)
+            oc2 = add_bary_vertex(tp2[0], tp2[1], tp2[2], tw2[0], tw2[1], tw2[2], c0, c1, c2)
+            if oc0[0] == oc1[0] or oc1[0] == oc2[0] or oc0[0] == oc2[0]:
+                continue
+            fout_faces.write(f"F {oc0[0]} {oc0[1]} {oc0[2]} {oc1[0]} {oc1[1]} {oc1[2]} {oc2[0]} {oc2[1]} {oc2[2]}\n")
+            clipped_emitted += 1
+            emitted = True
+        if not emitted:
+            dropped += 1
+        return emitted
+
+    log(f"源网格共 {n_orig_v} 顶点，开始裁剪三角面（平面框={has_planar}，空间立体盒={len(spatial_boxes)}）...")
     tmp_faces_path = dst_obj + ".faces.tmp"
     header_lines = []
     # 分块收集三角形做向量化 C 级相交预判，兼顾速度与内存
@@ -520,94 +899,104 @@ def crop_obj(
 
         n_c = len(chunk_tris)
         if n_c > 0:
-            vi0 = np.fromiter((t[0][0] for t in chunk_tris), dtype=np.int64, count=n_c)
-            vi1 = np.fromiter((t[1][0] for t in chunk_tris), dtype=np.int64, count=n_c)
-            vi2 = np.fromiter((t[2][0] for t in chunk_tris), dtype=np.int64, count=n_c)
+            if not has_planar:
+                # 仅空间立体盒模式：跳过 2D 多边形裁剪，直接执行精确 3D OBB 减去
+                for i in range(n_c):
+                    if i in meta_by_idx:
+                        for ml in meta_by_idx[i]:
+                            fout_faces.write(ml)
+                    c0, c1, c2 = chunk_tris[i]
+                    emit_with_obbs(fout_faces, c0, c1, c2)
+            else:
+                vi0 = np.fromiter((t[0][0] for t in chunk_tris), dtype=np.int64, count=n_c)
+                vi1 = np.fromiter((t[1][0] for t in chunk_tris), dtype=np.int64, count=n_c)
+                vi2 = np.fromiter((t[2][0] for t in chunk_tris), dtype=np.int64, count=n_c)
 
-            p0 = v_enu[vi0, :2]
-            p1 = v_enu[vi1, :2]
-            p2 = v_enu[vi2, :2]
+                p0 = v_enu[vi0, :2]
+                p1 = v_enu[vi1, :2]
+                p2 = v_enu[vi2, :2]
 
-            # 预判：顶点是否在 target_geom 内 + 2D 面积
-            in0 = shapely.contains_xy(target_geom, p0[:, 0], p0[:, 1])
-            in1 = shapely.contains_xy(target_geom, p1[:, 0], p1[:, 1])
-            in2 = shapely.contains_xy(target_geom, p2[:, 0], p2[:, 1])
+                # 预判：顶点是否在 target_geom 内 + 2D 面积
+                in0 = shapely.contains_xy(target_geom, p0[:, 0], p0[:, 1])
+                in1 = shapely.contains_xy(target_geom, p1[:, 0], p1[:, 1])
+                in2 = shapely.contains_xy(target_geom, p2[:, 0], p2[:, 1])
 
-            area2 = np.abs((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1]) - (p2[:, 0] - p0[:, 0]) * (p1[:, 1] - p0[:, 1]))
+                area2 = np.abs((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1]) - (p2[:, 0] - p0[:, 0]) * (p1[:, 1] - p0[:, 1]))
 
-            # 对候选跨界三角形仅在 bbox 与目标边界相交时构建 Polygon
-            tminx = np.minimum(np.minimum(p0[:, 0], p1[:, 0]), p2[:, 0])
-            tmaxx = np.maximum(np.maximum(p0[:, 0], p1[:, 0]), p2[:, 0])
-            tminy = np.minimum(np.minimum(p0[:, 1], p1[:, 1]), p2[:, 1])
-            tmaxy = np.maximum(np.maximum(p0[:, 1], p1[:, 1]), p2[:, 1])
+                # 对候选跨界三角形仅在 bbox 与目标边界相交时构建 Polygon
+                tminx = np.minimum(np.minimum(p0[:, 0], p1[:, 0]), p2[:, 0])
+                tmaxx = np.maximum(np.maximum(p0[:, 0], p1[:, 0]), p2[:, 0])
+                tminy = np.minimum(np.minimum(p0[:, 1], p1[:, 1]), p2[:, 1])
+                tmaxy = np.maximum(np.maximum(p0[:, 1], p1[:, 1]), p2[:, 1])
 
-            bminx, bminy, bmaxx, bmaxy = target_boundary.bounds
-            maybe_cross_bnd = (tmaxx >= bminx) & (tminx <= bmaxx) & (tmaxy >= bminy) & (tminy <= bmaxy)
+                bminx, bminy, bmaxx, bmaxy = target_boundary.bounds
+                maybe_cross_bnd = (tmaxx >= bminx) & (tminx <= bmaxx) & (tmaxy >= bminy) & (tminy <= bmaxy)
 
-            cross_indices = np.nonzero(maybe_cross_bnd)[0]
-            cross_hits = np.zeros(n_c, dtype=bool)
-            if len(cross_indices) > 0:
-                boxes = shapely.box(tminx[cross_indices], tminy[cross_indices], tmaxx[cross_indices], tmaxy[cross_indices])
-                cross_hits[cross_indices] = shapely.intersects(target_boundary, boxes)
+                cross_indices = np.nonzero(maybe_cross_bnd)[0]
+                cross_hits = np.zeros(n_c, dtype=bool)
+                if len(cross_indices) > 0:
+                    boxes = shapely.box(tminx[cross_indices], tminy[cross_indices], tmaxx[cross_indices], tmaxy[cross_indices])
+                    cross_hits[cross_indices] = shapely.intersects(target_boundary, boxes)
 
-            for i in range(n_c):
-                if i in meta_by_idx:
-                    for ml in meta_by_idx[i]:
-                        fout_faces.write(ml)
-                c0, c1, c2 = chunk_tris[i]
-                # 1. bbox 完全不碰目标边界：直接由顶点归属判定（极快路径）
-                if not cross_hits[i]:
-                    if in0[i] and in1[i] and in2[i]:
-                        mark_orig(c0)
-                        mark_orig(c1)
-                        mark_orig(c2)
-                        fout_faces.write(f"F {c0[0]} {c0[1]} {c0[2]} {c1[0]} {c1[1]} {c1[2]} {c2[0]} {c2[1]} {c2[2]}\n")
-                        kept_orig += 1
-                    else:
+                for i in range(n_c):
+                    if i in meta_by_idx:
+                        for ml in meta_by_idx[i]:
+                            fout_faces.write(ml)
+                    c0, c1, c2 = chunk_tris[i]
+                    # 1. bbox 完全不碰目标边界：直接由顶点归属判定（极快路径）
+                    if not cross_hits[i]:
+                        if in0[i] and in1[i] and in2[i]:
+                            emit_with_obbs(fout_faces, c0, c1, c2)
+                        else:
+                            dropped += 1
+                        continue
+
+                    # 2. 垂直退化三角面（2D 面积接近 0）：按质心归属保留/丢弃
+                    if area2[i] < 1e-10:
+                        cx = (p0[i, 0] + p1[i, 0] + p2[i, 0]) / 3.0
+                        cy = (p0[i, 1] + p1[i, 1] + p2[i, 1]) / 3.0
+                        if shapely.contains_xy(target_geom, cx, cy):
+                            emit_with_obbs(fout_faces, c0, c1, c2)
+                        else:
+                            dropped += 1
+                        continue
+
+                    # 3. 精确二维裁剪 + CDT 三角剖分
+                    tri_poly = Polygon([(p0[i, 0], p0[i, 1]), (p1[i, 0], p1[i, 1]), (p2[i, 0], p2[i, 1])])
+                    clipped = tri_poly.intersection(target_geom)
+                    if clipped.is_empty:
                         dropped += 1
-                    continue
+                        continue
+                    if isinstance(clipped, Polygon) and len(clipped.interiors) == 0 and abs(clipped.area - tri_poly.area) <= tri_poly.area * 1e-6:
+                        emit_with_obbs(fout_faces, c0, c1, c2)
+                        continue
 
-                # 2. 垂直退化三角面（2D 面积接近 0）：按质心归属保留/丢弃
-                if area2[i] < 1e-10:
-                    cx = (p0[i, 0] + p1[i, 0] + p2[i, 0]) / 3.0
-                    cy = (p0[i, 1] + p1[i, 1] + p2[i, 1]) / 3.0
-                    if shapely.contains_xy(target_geom, cx, cy):
-                        mark_orig(c0)
-                        mark_orig(c1)
-                        mark_orig(c2)
-                        fout_faces.write(f"F {c0[0]} {c0[1]} {c0[2]} {c1[0]} {c1[1]} {c1[2]} {c2[0]} {c2[1]} {c2[2]}\n")
-                        kept_orig += 1
-                    else:
+                    a3, b3, c3 = v_enu[c0[0]], v_enu[c1[0]], v_enu[c2[0]]
+                    emitted_any = False
+                    for part in iter_polygons(clipped):
+                        for ta, tb, tc in triangulate_polygon(part):
+                            if spatial_boxes:
+                                bwa = barycentric_weights(ta[0], ta[1], a3[0], a3[1], b3[0], b3[1], c3[0], c3[1])
+                                bwb = barycentric_weights(tb[0], tb[1], a3[0], a3[1], b3[0], b3[1], c3[0], c3[1])
+                                bwc = barycentric_weights(tc[0], tc[1], a3[0], a3[1], b3[0], b3[1], c3[0], c3[1])
+                                if bwa is None or bwb is None or bwc is None:
+                                    continue
+                                pa = bwa[0] * a3 + bwa[1] * b3 + bwa[2] * c3
+                                pb = bwb[0] * a3 + bwb[1] * b3 + bwb[2] * c3
+                                pc = bwc[0] * a3 + bwc[1] * b3 + bwc[2] * c3
+                                if emit_with_obbs(fout_faces, c0, c1, c2, orig_keep=False, tri_override=((pa, pb, pc), (bwa, bwb, bwc))):
+                                    emitted_any = True
+                            else:
+                                oc0 = add_interp_vertex(ta[0], ta[1], c0, c1, c2)
+                                oc1 = add_interp_vertex(tb[0], tb[1], c0, c1, c2)
+                                oc2 = add_interp_vertex(tc[0], tc[1], c0, c1, c2)
+                                if oc0[0] == oc1[0] or oc1[0] == oc2[0] or oc0[0] == oc2[0]:
+                                    continue
+                                fout_faces.write(f"F {oc0[0]} {oc0[1]} {oc0[2]} {oc1[0]} {oc1[1]} {oc1[2]} {oc2[0]} {oc2[1]} {oc2[2]}\n")
+                                clipped_emitted += 1
+                                emitted_any = True
+                    if not emitted_any:
                         dropped += 1
-                    continue
-
-                # 3. 精确二维裁剪 + CDT 三角剖分
-                tri_poly = Polygon([(p0[i, 0], p0[i, 1]), (p1[i, 0], p1[i, 1]), (p2[i, 0], p2[i, 1])])
-                clipped = tri_poly.intersection(target_geom)
-                if clipped.is_empty:
-                    dropped += 1
-                    continue
-                if isinstance(clipped, Polygon) and len(clipped.interiors) == 0 and abs(clipped.area - tri_poly.area) <= tri_poly.area * 1e-6:
-                    mark_orig(c0)
-                    mark_orig(c1)
-                    mark_orig(c2)
-                    fout_faces.write(f"F {c0[0]} {c0[1]} {c0[2]} {c1[0]} {c1[1]} {c1[2]} {c2[0]} {c2[1]} {c2[2]}\n")
-                    kept_orig += 1
-                    continue
-
-                emitted_any = False
-                for part in iter_polygons(clipped):
-                    for ta, tb, tc in triangulate_polygon(part):
-                        oc0 = add_interp_vertex(ta[0], ta[1], c0, c1, c2)
-                        oc1 = add_interp_vertex(tb[0], tb[1], c0, c1, c2)
-                        oc2 = add_interp_vertex(tc[0], tc[1], c0, c1, c2)
-                        if oc0[0] == oc1[0] or oc1[0] == oc2[0] or oc0[0] == oc2[0]:
-                            continue
-                        fout_faces.write(f"F {oc0[0]} {oc0[1]} {oc0[2]} {oc1[0]} {oc1[1]} {oc1[2]} {oc2[0]} {oc2[1]} {oc2[2]}\n")
-                        clipped_emitted += 1
-                        emitted_any = True
-                if not emitted_any:
-                    dropped += 1
 
         if n_c in meta_by_idx:
             for ml in meta_by_idx[n_c]:
@@ -840,13 +1229,13 @@ def main():
     src_obj = find_source_obj(args.task_dir)
     leaf, max_finest, max_texture_size = resolve_tiling_params(args.task_dir, args)
     lat0, lon0, alt0, utm_to_enu = load_georef(args.task_dir)
-    keep_geom, cut_geom = load_clip_geoms(args.clip_json, lat0, lon0, alt0)
+    keep_geom, cut_geom, spatial_boxes = load_clip_geoms(args.clip_json, lat0, lon0, alt0)
 
     os.makedirs(args.work_dir, exist_ok=True)
     cropped_obj = os.path.join(args.work_dir, "cropped_enu.obj")
     try:
         stage_material_files(src_obj, args.work_dir)
-        max_dim = crop_obj(src_obj, cropped_obj, utm_to_enu, keep_geom, cut_geom)
+        max_dim = crop_obj(src_obj, cropped_obj, utm_to_enu, keep_geom, cut_geom, spatial_boxes)
         run_obj2tiles(args, cropped_obj, lat0, lon0, alt0, max_dim, leaf, max_finest, max_texture_size)
     finally:
         if not args.keep_work:

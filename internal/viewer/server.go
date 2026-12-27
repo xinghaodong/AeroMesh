@@ -367,6 +367,10 @@ func (s *Server) serveTaskClip(w http.ResponseWriter, r *http.Request, dataDir s
 		})
 
 	case http.MethodPost:
+		if isCroppedCopyDirName(uuid) {
+			writeJSONError(w, http.StatusForbidden, "真裁剪副本为只读目录，请在原版任务中修改裁剪线框")
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxClipJSONBytes)
 		body, rerr := io.ReadAll(r.Body)
 		if rerr != nil {
@@ -394,6 +398,10 @@ func (s *Server) serveTaskClip(w http.ResponseWriter, r *http.Request, dataDir s
 		})
 
 	case http.MethodDelete:
+		if isCroppedCopyDirName(uuid) {
+			writeJSONError(w, http.StatusForbidden, "真裁剪副本为只读目录，请在原版任务中清除裁剪线框")
+			return
+		}
 		rerr := os.Remove(clipPath)
 		if rerr != nil {
 			if os.IsNotExist(rerr) {
@@ -414,6 +422,10 @@ func (s *Server) serveTaskClip(w http.ResponseWriter, r *http.Request, dataDir s
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET / POST / DELETE 方法")
 	}
+}
+
+func isCroppedCopyDirName(name string) bool {
+	return strings.HasSuffix(name, "-cropped") || strings.Contains(name, "-cropped-")
 }
 
 func resolveTaskDir(dataDir, uuid string) (string, int, error) {

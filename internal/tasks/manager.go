@@ -75,6 +75,7 @@ type TaskRecord struct {
 	HasSourceMesh         bool           `json:"hasSourceMesh,omitempty"`
 	KeepSourceMesh        bool           `json:"keepSourceMesh,omitempty"`
 	HasClip               bool           `json:"hasClip,omitempty"`
+	ActiveCropDir         string         `json:"activeCropDir,omitempty"`
 	SplatRunning          bool           `json:"splatRunning,omitempty"`
 	SplatError            string         `json:"splatError,omitempty"`
 	CustomOptions         map[string]any `json:"customOptions,omitempty"`
@@ -233,6 +234,22 @@ func (m *Manager) ClearLogs(taskID string) {
 	}
 	delete(m.logPending, taskID)
 	m.mu.Unlock()
+}
+
+// SetActiveCropDir sets or clears the default active cropped copy directory basename for taskID.
+func (m *Manager) SetActiveCropDir(taskID, dirName string) (TaskRecord, error) {
+	m.mu.Lock()
+	rec, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return TaskRecord{}, errors.New("任务不存在")
+	}
+	rec.ActiveCropDir = strings.TrimSpace(dirName)
+	copyRec := *rec
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	m.notifyChange()
+	return copyRec, nil
 }
 
 // Enqueue adds a new task into the queue using preset defaults without custom parameter overrides.

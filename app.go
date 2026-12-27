@@ -745,6 +745,18 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	if taskDir == "" {
 		return errors.New("任务输出目录为空")
 	}
+	targetDir := taskDir
+	targetLabel := "原版"
+	if activeCrop := strings.TrimSpace(rec.ActiveCropDir); activeCrop != "" {
+		if err := validateActiveCropExportDir(a.paths.DataDir, taskDir, activeCrop); err != nil {
+			return fmt.Errorf("当前默认裁剪副本不可用（%s），请先恢复原版或重新设为默认: %w", activeCrop, err)
+		}
+		targetDir = filepath.Join(filepath.Clean(a.paths.DataDir), activeCrop)
+		targetLabel = activeCrop
+		if !isRegularFile(filepath.Join(targetDir, "odm_dem", "dtm.tif")) && !isRegularFile(filepath.Join(targetDir, "odm_dem", "dsm.tif")) {
+			return fmt.Errorf("当前主版本 %s 未导出 DTM/DSM 高程文件，无法重切地形", activeCrop)
+		}
+	}
 
 	a.mu.Lock()
 	if _, running := a.terrainCancels[taskID]; running {
@@ -765,7 +777,7 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	a.mu.Unlock()
 
 	a.tasks.SetTerrainState(taskID, true, "")
-	a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 开始生成 Quantized-Mesh 离线地形切片（并发进程=%d）...", plan.EffectiveMaxConcurrency))
+	a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 开始生成 Quantized-Mesh 离线地形切片（目标=%s，并发进程=%d）...", targetLabel, plan.EffectiveMaxConcurrency))
 
 	go func() {
 		defer func() {
@@ -775,7 +787,7 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 			a.mu.Unlock()
 		}()
 
-		res, err := terrain.GenerateForTask(ctx, engineRoot, taskDir, terrain.GenerateOptions{
+		res, err := terrain.GenerateForTask(ctx, engineRoot, targetDir, terrain.GenerateOptions{
 			WorkDir: workDir,
 			Workers: plan.EffectiveMaxConcurrency,
 			Force:   force,
@@ -795,7 +807,7 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 		if res.DSM != nil {
 			built = append(built, fmt.Sprintf("DSM(%d 块)", res.DSM.TileCount))
 		}
-		a.tasks.AppendTaskLog(taskID, "[AeroMesh] 地形切片就绪: "+strings.Join(built, " / "))
+		a.tasks.AppendTaskLog(taskID, fmt.Sprintf("[AeroMesh] 地形切片就绪（%s）: %s", targetLabel, strings.Join(built, " / ")))
 		a.tasks.SetTerrainState(taskID, false, "")
 	}()
 	return nil

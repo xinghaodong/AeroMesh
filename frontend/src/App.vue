@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
 import { useAppStore } from './stores/appStore'
 import { APP_FONT_FAMILY } from './theme/fonts'
@@ -50,8 +50,58 @@ const themeOverrides = computed(() => {
   }
 })
 
+// Wails v3 runtime 在 dragleave(relatedTarget===null) 时会忽略取消拖拽（见 WebView2 拖出窗口/Esc 场景），
+// 导致 body.file-drop-target-active 常驻并持续模糊遮挡整窗。
+// 这里监听 dragover 心跳与取消信号，确保离开/取消/操作界面时立刻清除残留状态。
+let dropWatchTimer = null
+function clearStuckDropOverlay() {
+  if (dropWatchTimer) {
+    clearTimeout(dropWatchTimer)
+    dropWatchTimer = null
+  }
+  document.querySelectorAll('.file-drop-target-active').forEach((el) => {
+    el.classList.remove('file-drop-target-active')
+  })
+}
+function bumpDropWatchdog(event) {
+  if (event?.dataTransfer && !event.dataTransfer.types?.includes?.('Files')) return
+  if (dropWatchTimer) clearTimeout(dropWatchTimer)
+  dropWatchTimer = setTimeout(clearStuckDropOverlay, 260)
+}
+function onDragLeaveCancel(event) {
+  if (event.relatedTarget === null) {
+    if (dropWatchTimer) clearTimeout(dropWatchTimer)
+    dropWatchTimer = setTimeout(clearStuckDropOverlay, 120)
+  }
+}
+function onKeyDownClearDrop(event) {
+  if (event.key === 'Escape') clearStuckDropOverlay()
+}
+
 onMounted(() => {
   store.init()
+  window.addEventListener('dragenter', bumpDropWatchdog, true)
+  window.addEventListener('dragover', bumpDropWatchdog, true)
+  window.addEventListener('dragleave', onDragLeaveCancel, true)
+  window.addEventListener('dragend', clearStuckDropOverlay, true)
+  window.addEventListener('drop', clearStuckDropOverlay, true)
+  window.addEventListener('blur', clearStuckDropOverlay)
+  window.addEventListener('pointerdown', clearStuckDropOverlay, true)
+  window.addEventListener('pointermove', clearStuckDropOverlay, true)
+  window.addEventListener('keydown', onKeyDownClearDrop, true)
+})
+
+onBeforeUnmount(() => {
+  clearStuckDropOverlay()
+  window.removeEventListener('dragenter', bumpDropWatchdog, true)
+  window.removeEventListener('dragover', bumpDropWatchdog, true)
+  window.removeEventListener('dragleave', onDragLeaveCancel, true)
+  window.removeEventListener('dragend', clearStuckDropOverlay, true)
+  window.removeEventListener('drop', clearStuckDropOverlay, true)
+  window.removeEventListener('blur', clearStuckDropOverlay)
+  window.removeEventListener('pointerdown', clearStuckDropOverlay, true)
+  window.removeEventListener('pointermove', clearStuckDropOverlay, true)
+  window.removeEventListener('keydown', onKeyDownClearDrop, true)
 })
 </script>
 

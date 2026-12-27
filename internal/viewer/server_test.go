@@ -300,4 +300,28 @@ func TestViewerClipAPI(t *testing.T) {
 	if !bytes.Equal(origTileset, afterTileset) {
 		t.Fatalf("original tileset.json was modified!")
 	}
+
+	// 10. 真裁剪副本目录禁止 POST/DELETE 写入或删除 clip.json
+	croppedDir := filepath.Join(tmp, "task-clip-cropped-2")
+	if err := os.MkdirAll(croppedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	croppedClipURL := srv.addr + "/" + srv.token + "/api/clip?uuid=task-clip-cropped-2"
+	respCropPost, err := http.Post(croppedClipURL, "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respCropPost.Body.Close()
+	if respCropPost.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for POST /api/clip on cropped copy, got %d", respCropPost.StatusCode)
+	}
+	reqCropDel, _ := http.NewRequest(http.MethodDelete, croppedClipURL, nil)
+	respCropDel, err := http.DefaultClient.Do(reqCropDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respCropDel.Body.Close()
+	if respCropDel.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DELETE /api/clip on cropped copy, got %d", respCropDel.StatusCode)
+	}
 }

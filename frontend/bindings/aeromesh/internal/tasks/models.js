@@ -576,6 +576,13 @@ export class TaskRecord {
         if (/** @type {any} */(false)) {
             /**
              * @member
+             * @type {string | undefined}
+             */
+            this["activeCropDir"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
              * @type {boolean | undefined}
              */
             this["splatRunning"] = undefined;
@@ -604,10 +611,10 @@ export class TaskRecord {
      * @returns {TaskRecord}
      */
     static createFrom($$source = {}) {
-        const $$createField38_0 = $$createType5;
+        const $$createField39_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("customOptions" in $$parsedSource) {
-            $$parsedSource["customOptions"] = $$createField38_0($$parsedSource["customOptions"]);
+            $$parsedSource["customOptions"] = $$createField39_0($$parsedSource["customOptions"]);
         }
         return new TaskRecord(/** @type {Partial<TaskRecord>} */($$parsedSource));
     }
