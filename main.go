@@ -56,6 +56,9 @@ func main() {
 		BackgroundColour: application.NewRGB(28, 28, 30),
 		EnableFileDrop:   true,
 		URL:              "/",
+		 Windows: application.WindowsWindow{
+         DisableIcon: true, // 去掉标题栏左上角图标
+    	},
 	})
 
 	mainWindow.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {

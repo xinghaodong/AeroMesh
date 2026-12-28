@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { OptionsOutline } from '@vicons/ionicons5'
 import { useAppStore } from '../stores/appStore'
 import AdvancedOptionsDrawer from './AdvancedOptionsDrawer.vue'
+import InfoTip from './InfoTip.vue'
 
 const TIERS = [
   { key: 'fast', label: '极速预览', badge: 'Fast', desc: '仅快速输出 3D Tiles，适合现场快检与低配试跑', color: '#30d158' },
@@ -596,13 +597,16 @@ onBeforeUnmount(() => {
 
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between">
-          <div>
-            <div class="am-row-title">大场景分块（Split / Merge）</div>
+          <div style="min-width: 0">
+            <div class="am-row-title am-title-with-tip">
+              <span>大场景分块(Split / Merge)</span>
+              <InfoTip text="按本机内存自动推荐分块阈值，防大图 OOM；开启后可搭配任意质量档位，小图测试可设 10 / 20m。" />
+            </div>
             <div class="am-row-desc">
               {{
                 splitEnabled
-                  ? '已开启：可自由搭配任意质量档位，防大图 OOM'
-                  : (estimate?.recommendedSplitReason || '按本机内存与照片数自动推荐分块阈值（18 张小图可设 10 / 20m 测试）')
+                  ? '已开启，可自由搭配任意质量档位'
+                  : (estimate?.recommendedSplitReason || '按本机内存自动推荐分块阈值')
               }}
             </div>
           </div>
@@ -663,12 +667,15 @@ onBeforeUnmount(() => {
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between" style="gap: 12px">
           <div style="min-width: 0">
-            <div class="am-row-title">建模范围（可选）</div>
+            <div class="am-row-title am-title-with-tip">
+              <span>建模范围(可选)</span>
+              <InfoTip text="支持单 Polygon 的 GeoJSON 或 KML（WGS84 经纬度），内洞将被忽略；建议比目标区域外扩 10~20 米，避免贴边缺面。" />
+            </div>
             <div class="am-row-desc">
               {{
                 hasBoundary
-                  ? (boundaryMeta?.sourceName ? `已导入：${boundaryMeta.sourceName}` : '已配置自定义 WGS84 边界多边形')
-                  : '导入 .geojson / .json / .kml 单多边形限定建模与出图范围'
+                  ? (boundaryMeta?.sourceName ? `已导入：${boundaryMeta.sourceName}` : '已配置自定义 WGS84 边界')
+                  : 'GeoJSON / KML（WGS84）'
               }}
             </div>
           </div>
@@ -707,12 +714,6 @@ onBeforeUnmount(() => {
           >
             {{ w }}
           </div>
-          <div class="am-boundary-tip">
-            要求 WGS84 经纬度坐标；建议将范围比目标区域外扩 10~20 米，贴边裁剪易导致边缘模型缺面。
-          </div>
-        </div>
-        <div v-else-if="!hasBoundary && !boundaryError" class="am-boundary-tip">
-          支持单 Polygon 的 GeoJSON 或 KML（WGS84 经纬度）；建议比目标区域外扩 10~20 米，避免贴边缺面。
         </div>
 
         <div v-if="hasBoundaryCropConflict" class="am-boundary-conflict">
@@ -735,10 +736,11 @@ onBeforeUnmount(() => {
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between" style="gap: 12px">
           <div style="min-width: 0">
-            <div class="am-row-title">保留源网格（用于真裁剪 3D 模型）</div>
-            <div class="am-row-desc">
-              默认关闭以节省约 15%~20% 硬盘；开启后保留 <code>odm_texturing</code>，支持导出第三方软件可用的真裁剪 3D Tiles。
+            <div class="am-row-title am-title-with-tip">
+              <span>保留源网格(真裁剪用)</span>
+              <InfoTip text="默认关闭以节省约 15%~20% 硬盘；开启后保留 odm_texturing，支持后续导出第三方软件可用的真裁剪 3D Tiles。" />
             </div>
+            <div class="am-row-desc">多占约 15%~20% 硬盘</div>
           </div>
           <n-switch v-model:value="keepSourceMeshEnabled" style="flex-shrink: 0" />
         </div>
@@ -747,9 +749,12 @@ onBeforeUnmount(() => {
       <div class="am-group-card" style="margin-top: 12px">
         <div class="am-form-row">
           <div class="am-row-label">
-            <div class="am-row-title">高级 ODX 参数</div>
+            <div class="am-row-title am-title-with-tip">
+              <span>高级 ODX 参数</span>
+              <InfoTip text="可自定义滤波、相机模型、裁剪边界、导出格式等全部 ODX 高级参数。" />
+            </div>
             <div class="am-row-desc">
-              {{ overrideCount > 0 ? `已自定义覆盖 ${overrideCount} 项参数` : '滤波、相机模型、裁剪边界、导出格式等全部参数' }}
+              {{ overrideCount > 0 ? `已覆盖 ${overrideCount} 项` : '全量高级参数' }}
             </div>
           </div>
           <div class="am-row-control am-row-end">
@@ -774,7 +779,15 @@ onBeforeUnmount(() => {
             <span class="am-est-v">{{ estimate.durationText }}</span>
           </div>
           <div class="am-est-item">
-            <span class="am-est-k">进程峰值内存</span>
+            <span class="am-est-k am-title-with-tip">
+              <span>进程峰值内存</span>
+              <InfoTip placement="top" max-width="310px">
+                <div>仅估算任务进程工作集峰值，不含 Windows 系统及其他常驻软件占用。</div>
+                <div v-if="estimate.hostCommitLimitGb > 0" style="margin-top: 4px">
+                  物理 {{ estimate.hostRamGb }} GB + 页面文件 {{ estimate.hostPageFileGb }} GB = 提交上限 {{ estimate.hostCommitLimitGb }} GB<template v-if="estimate.hostCommitAvailGb > 0">（当前可用提交约 {{ estimate.hostCommitAvailGb }} GB）</template>
+                </div>
+              </InfoTip>
+            </span>
             <span class="am-est-v">
               {{ estimate.ramPeakMinGb }}~{{ estimate.ramPeakMaxGb }} GB
               <span v-if="estimate.hostRamGb > 0" class="am-secondary">
@@ -804,13 +817,6 @@ onBeforeUnmount(() => {
           <span v-if="estimate.calibratedSamples > 0">
             · 已结合 {{ estimate.calibratedSamples }} 条本机历史校准（×{{ estimate.calibrationFactor }}）
           </span>
-          <div class="am-secondary" style="margin-top: 2px">
-            口径说明：内存仅估算任务进程工作集峰值，不含 Windows 系统及其他常驻软件占用
-            <template v-if="estimate.hostCommitLimitGb > 0">
-              <br />
-              内存组成：物理 {{ estimate.hostRamGb }} GB + 页面文件 {{ estimate.hostPageFileGb }} GB = 提交上限 {{ estimate.hostCommitLimitGb }} GB<template v-if="estimate.hostCommitAvailGb > 0">（当前可用提交约 {{ estimate.hostCommitAvailGb }} GB）</template>
-            </template>
-          </div>
         </div>
         <div v-if="estimate.advice" class="am-est-advice" :class="estimate.ramRisk">
           <span>{{ estimate.advice }}</span>
@@ -828,9 +834,12 @@ onBeforeUnmount(() => {
 
       <div class="am-group-card am-card-pad" style="margin-top: 12px">
         <div class="am-between">
-          <div>
-            <div class="am-row-title">仅跑空三（自动衔接高斯泼溅）</div>
-            <div class="am-small am-secondary">跳过稠密点云、网格、贴图与正射；空三完成后自动调用高斯扩展包生成 SPZ（约省 80%+ 时间）</div>
+          <div style="min-width: 0">
+            <div class="am-row-title am-title-with-tip">
+              <span>仅跑空三(自动衔接高斯)</span>
+              <InfoTip text="跳过稠密点云、网格、贴图与正射；空三完成后自动调用高斯扩展包生成 SPZ 3D Tiles。" />
+            </div>
+            <div class="am-row-desc">省 80%+ 时间，直出 SPZ</div>
           </div>
           <n-switch v-model:value="opensfmOnlyEnabled" size="small" />
         </div>
@@ -975,14 +984,9 @@ onBeforeUnmount(() => {
   color: var(--am-orange);
   line-height: 1.45;
 }
-.am-boundary-tip {
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--am-text-tertiary);
-  line-height: 1.45;
-}
-.am-boundary-summary .am-boundary-tip {
-  margin-top: 2px;
+.am-title-with-tip {
+  display: inline-flex;
+  align-items: center;
 }
 .am-boundary-conflict {
   margin-top: 10px;
