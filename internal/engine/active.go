@@ -46,14 +46,27 @@ func LoadActivePointer(enginesDir string) (ActivePointer, error) {
 	if uerr := json.Unmarshal(raw, &ptr); uerr != nil {
 		return ActivePointer{}, uerr
 	}
+	// 指针只允许指向 enginesDir 下的单级安全版本目录，过滤被篡改的穿越路径或保留名。
 	ptr.Current = strings.TrimSpace(ptr.Current)
 	ptr.Previous = strings.TrimSpace(ptr.Previous)
+	if !IsValidVersionName(ptr.Current) {
+		ptr.Current = ""
+	}
+	if !IsValidVersionName(ptr.Previous) {
+		ptr.Previous = ""
+	}
 	return ptr, nil
 }
 
 // SaveActivePointer atomically writes <EnginesDir>/active.json via temp file + rename.
 func SaveActivePointer(enginesDir string, ptr ActivePointer) error {
 	cleanDir := filepath.Clean(enginesDir)
+	if ptr.Current != "" && !IsValidVersionName(ptr.Current) {
+		return ErrInvalidVersionName
+	}
+	if ptr.Previous != "" && !IsValidVersionName(ptr.Previous) {
+		return ErrInvalidVersionName
+	}
 	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"aeromesh/internal/config"
 	"aeromesh/internal/tasks"
 	"os"
 	"path/filepath"
@@ -187,5 +188,37 @@ func TestCollectImagesSubdirsDuplicatesAndNonPhotos(t *testing.T) {
 		if !seen[w] {
 			t.Fatalf("expected %s to be collected, got %v", w, got)
 		}
+	}
+}
+
+func TestInstallVCRedistRestrictsPathToEngineRedist(t *testing.T) {
+	tmp := t.TempDir()
+	enginesDir := filepath.Join(tmp, "engines")
+	if err := os.MkdirAll(enginesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: config.AppConfig{EnginesDir: enginesDir}}
+
+	outside := filepath.Join(tmp, "evil.exe")
+	if err := os.WriteFile(outside, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InstallVCRedist(outside); err == nil {
+		t.Fatal("expected executable outside enginesDir rejected")
+	}
+
+	renamed := filepath.Join(enginesDir, "v3.8.7", "redist", "evil.exe")
+	if err := os.MkdirAll(filepath.Dir(renamed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(renamed, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InstallVCRedist(renamed); err == nil {
+		t.Fatal("expected non vc_redist.x64.exe filename rejected")
+	}
+
+	if err := a.InstallVCRedist(filepath.Join(enginesDir, "..", "engines", "v3.8.7", "redist", "vc_redist.x64.exe")); err == nil {
+		t.Fatal("expected missing vc_redist file rejected")
 	}
 }

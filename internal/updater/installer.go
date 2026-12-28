@@ -68,13 +68,41 @@ func VerifySHA256(filePath, expectedHex string) (string, error) {
 	return actual, nil
 }
 
+const (
+	// maxZipEntries 是单个压缩包允许的最大条目数，防止海量小文件拖死解压。
+	maxZipEntries = 300000
+	// maxZipUncompressedBytes 是解压后总字节上限（远高于正常引擎包，仅拦截 zip 炸弹与异常镜像）。
+	maxZipUncompressedBytes int64 = 20 << 30
+)
+
 // ExtractZipSafe unpacks zipPath into destDir, rejecting ZipSlip traversal and unwrapping a single common top folder if it holds odx/nodeodx.
 func ExtractZipSafe(ctx context.Context, zipPath, destDir string) error {
+	return extractZipSafeLimited(ctx, zipPath, destDir, maxZipUncompressedBytes, maxZipEntries)
+}
+
+func extractZipSafeLimited(ctx context.Context, zipPath, destDir string, maxBytes int64, maxEntries int) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return fmt.Errorf("打开压缩包失败: %w", err)
 	}
 	defer r.Close()
+
+	if maxEntries > 0 && len(r.File) > maxEntries {
+		return fmt.Errorf("压缩包条目过多（%d 个，上限 %d），已拒绝解压", len(r.File), maxEntries)
+	}
+
+	var declaredTotal uint64
+	if maxBytes > 0 {
+		for _, f := range r.File {
+			if f.UncompressedSize64 > uint64(maxBytes) {
+				return fmt.Errorf("压缩包内文件解压后过大: %s", f.Name)
+			}
+			declaredTotal += f.UncompressedSize64
+			if declaredTotal > uint64(maxBytes) {
+				return fmt.Errorf("压缩包解压后总大小超出上限（%d 字节），已拒绝解压", maxBytes)
+			}
+		}
+	}
 
 	destAbs, err := filepath.Abs(filepath.Clean(destDir))
 	if err != nil {
@@ -85,6 +113,7 @@ func ExtractZipSafe(ctx context.Context, zipPath, destDir string) error {
 	}
 
 	stripPrefix := detectSingleRootPrefix(r.File)
+	remaining := maxBytes
 
 	for _, f := range r.File {
 		if ctx.Err() != nil {
@@ -118,7 +147,7 @@ func ExtractZipSafe(ctx context.Context, zipPath, destDir string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := copyZipEntry(f, target); err != nil {
+		if err := copyZipEntry(f, target, &remaining); err != nil {
 			return err
 		}
 	}
@@ -153,7 +182,7 @@ func detectSingleRootPrefix(files []*zip.File) string {
 	return ""
 }
 
-func copyZipEntry(f *zip.File, target string) error {
+func copyZipEntry(f *zip.File, target string, remaining *int64) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -168,10 +197,21 @@ func copyZipEntry(f *zip.File, target string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, rc)
+	var src io.Reader = rc
+	if remaining != nil && *remaining >= 0 {
+		// 多读 1 字节用于检测实际解压量是否超过上限（防止 zip 头声明大小造假）。
+		src = io.LimitReader(rc, *remaining+1)
+	}
+	written, copyErr := io.Copy(out, src)
 	closeErr := out.Close()
 	if copyErr != nil {
 		return copyErr
+	}
+	if remaining != nil && *remaining >= 0 {
+		if written > *remaining {
+			return fmt.Errorf("压缩包实际解压大小超出上限，已中止: %s", f.Name)
+		}
+		*remaining -= written
 	}
 	return closeErr
 }
@@ -179,12 +219,12 @@ func copyZipEntry(f *zip.File, target string) error {
 // InstallFromZip verifies, unpacks into <EnginesDir>/<version>, relocates Python venv paths, probes health, and switches active.json.
 func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (InstallResult, error) {
 	enginesDir := filepath.Clean(strings.TrimSpace(opts.EnginesDir))
-	ver := strings.TrimSpace(opts.Version)
-	if enginesDir == "" || ver == "" {
+	ver, verr := validVersionName(opts.Version)
+	if enginesDir == "" {
 		return InstallResult{}, errors.New("引擎目录与版本号不能为空")
 	}
-	if strings.ContainsAny(ver, `/\..`) && strings.Contains(ver, "..") {
-		return InstallResult{}, errors.New("非法引擎版本号")
+	if verr != nil {
+		return InstallResult{}, verr
 	}
 	if opts.EngineType == "" {
 		opts.EngineType = "odx"
@@ -221,7 +261,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 		return InstallResult{}, err
 	}
 
-	stagingDir := filepath.Join(enginesDir, fmt.Sprintf(".staging-%s-%d", sanitizeVersionName(ver), time.Now().UnixNano()))
+	stagingDir := filepath.Join(enginesDir, fmt.Sprintf(".staging-%s-%d", ver, time.Now().UnixNano()))
 	defer os.RemoveAll(stagingDir)
 
 	emit("extracting", "正在安全解压便携引擎包...", 100)
@@ -234,7 +274,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 		return InstallResult{}, fmt.Errorf("引擎包结构校验失败: %w", err)
 	}
 
-	finalDir := filepath.Join(enginesDir, sanitizeVersionName(ver))
+	finalDir := filepath.Join(enginesDir, ver)
 	backupDir := ""
 	if _, statErr := os.Stat(finalDir); statErr == nil {
 		backupDir = finalDir + fmt.Sprintf(".bak-%d", time.Now().UnixNano())
@@ -268,7 +308,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	}
 
 	meta := engine.InstalledVersion{
-		Version:     sanitizeVersionName(ver),
+		Version:     ver,
 		EngineType:  opts.EngineType,
 		SHA256:      actualSHA,
 		Notes:       opts.Notes,
@@ -289,7 +329,7 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	}
 
 	ptr, _ := engine.LoadActivePointer(enginesDir)
-	cleanVer := sanitizeVersionName(ver)
+	cleanVer := ver
 	if ptr.Current != "" && ptr.Current != cleanVer {
 		if _, _, verr := engine.ValidatePortableEngineRoot(filepath.Join(enginesDir, ptr.Current)); verr == nil {
 			ptr.Previous = ptr.Current
@@ -398,7 +438,10 @@ func ListVersions(enginesDir string) []engine.InstalledVersion {
 // ActivateVersion switches active.json Current to version after validating its runtime and relocating paths.
 func ActivateVersion(enginesDir, version string) error {
 	cleanDir := filepath.Clean(enginesDir)
-	ver := sanitizeVersionName(version)
+	ver, err := validVersionName(version)
+	if err != nil {
+		return err
+	}
 	targetDir := filepath.Join(cleanDir, ver)
 
 	odxDir, _, err := engine.ValidatePortableEngineRoot(targetDir)
@@ -420,9 +463,9 @@ func ActivateVersion(enginesDir, version string) error {
 // DeleteVersion removes an inactive installed engine version from disk to free space.
 func DeleteVersion(enginesDir, version string) error {
 	cleanDir := filepath.Clean(enginesDir)
-	ver := sanitizeVersionName(version)
-	if ver == "" {
-		return errors.New("版本号不能为空")
+	ver, err := validVersionName(version)
+	if err != nil {
+		return err
 	}
 
 	ptr, _ := engine.LoadActivePointer(cleanDir)
@@ -442,12 +485,13 @@ func DeleteVersion(enginesDir, version string) error {
 	return nil
 }
 
-func sanitizeVersionName(v string) string {
-	s := strings.TrimSpace(v)
-	s = strings.ReplaceAll(s, "..", "")
-	s = strings.ReplaceAll(s, "/", "-")
-	s = strings.ReplaceAll(s, `\`, "-")
-	return s
+// validVersionName 校验版本号可作为 enginesDir 下的单级安全目录名。
+func validVersionName(v string) (string, error) {
+	clean := strings.TrimSpace(v)
+	if !engine.IsValidVersionName(clean) {
+		return "", engine.ErrInvalidVersionName
+	}
+	return clean, nil
 }
 
 func dirSizeBytes(root string) int64 {

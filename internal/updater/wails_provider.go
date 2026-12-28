@@ -42,7 +42,7 @@ func NewManifestProvider(manifestURL string) *ManifestProvider {
 	}
 	return &ManifestProvider{
 		manifestURL: trimmed,
-		client:      &http.Client{Timeout: 30 * time.Minute},
+		client:      newUpdaterHTTPClient(30 * time.Minute),
 	}
 }
 
@@ -78,10 +78,13 @@ func (p *ManifestProvider) Check(ctx context.Context, req wailsupdater.CheckRequ
 	}
 
 	m := check.Manifest
-	if m.Platform != "" && req.Platform != "" && !strings.EqualFold(m.Platform, req.Platform) {
+	if strings.TrimSpace(m.Platform) == "" || strings.TrimSpace(m.Arch) == "" {
+		return nil, errors.New("更新清单缺少 platform/arch 字段，已拒绝自动更新")
+	}
+	if req.Platform != "" && !strings.EqualFold(m.Platform, req.Platform) {
 		return nil, fmt.Errorf("更新包平台不匹配：清单为 %s，当前为 %s", m.Platform, req.Platform)
 	}
-	if m.Arch != "" && req.Arch != "" && !strings.EqualFold(m.Arch, req.Arch) {
+	if req.Arch != "" && !strings.EqualFold(m.Arch, req.Arch) {
 		return nil, fmt.Errorf("更新包架构不匹配：清单为 %s，当前为 %s", m.Arch, req.Arch)
 	}
 
@@ -151,6 +154,13 @@ func (p *ManifestProvider) Download(ctx context.Context, rel *wailsupdater.Relea
 }
 
 func (p *ManifestProvider) downloadOnce(ctx context.Context, rawURL string, expectedSize int64, dst io.Writer, onProgress func(written, total int64)) (int64, error) {
+	if _, err := validateRemoteURL(rawURL); err != nil {
+		return 0, err
+	}
+	maxBytes := expectedSize
+	if maxBytes <= 0 || maxBytes > maxArchiveDownloadBytes {
+		maxBytes = maxArchiveDownloadBytes
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, err
@@ -166,6 +176,9 @@ func (p *ManifestProvider) downloadOnce(ctx context.Context, rawURL string, expe
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxBytes {
+		return 0, fmt.Errorf("%w：服务器返回大小 %d 字节超过上限 %d 字节", errDownloadTooLarge, resp.ContentLength, maxBytes)
+	}
 
 	total := resp.ContentLength
 	if total <= 0 {
@@ -178,6 +191,9 @@ func (p *ManifestProvider) downloadOnce(ctx context.Context, rawURL string, expe
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if written+int64(n) > maxBytes {
+				return written, fmt.Errorf("%w：已下载 %d 字节，超过上限 %d 字节", errDownloadTooLarge, written+int64(n), maxBytes)
+			}
 			wn, werr := dst.Write(buf[:n])
 			written += int64(wn)
 			if werr != nil {
@@ -204,9 +220,14 @@ func (p *ManifestProvider) downloadOnce(ctx context.Context, rawURL string, expe
 func cleanDownloadURLs(raw []string) []string {
 	out := make([]string, 0, len(raw))
 	for _, u := range raw {
-		if t := strings.TrimSpace(u); t != "" {
-			out = append(out, t)
+		t := strings.TrimSpace(u)
+		if t == "" {
+			continue
 		}
+		if _, err := validateRemoteURL(t); err != nil {
+			continue
+		}
+		out = append(out, t)
 	}
 	return out
 }
@@ -233,7 +254,7 @@ func extractURLs(val any) []string {
 func artifactFilenameFromURL(rawURL, version, platform, arch string) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		base := path.Base(strings.TrimSpace(u.Path))
-		if base != "" && base != "/" && base != "." {
+		if base != "" && base != "/" && base != "." && base != ".." {
 			return base
 		}
 	}

@@ -7,6 +7,7 @@
 package updater
 
 import (
+	"aeromesh/internal/engine"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,13 +65,32 @@ func ParseSplatManifest(raw []byte) (SplatManifest, error) {
 	return m, nil
 }
 
-// FetchSplatManifest 拉取远端 splat-manifest.json。
+// FetchSplatManifest 拉取远端 splat-manifest.json，并校验在线安装必需字段。
 func FetchSplatManifest(ctx context.Context, manifestURL string) (SplatManifest, error) {
 	raw, err := fetchJSONBytes(ctx, manifestURL, 10*time.Second)
 	if err != nil {
 		return SplatManifest{}, err
 	}
-	return ParseSplatManifest(raw)
+	m, err := ParseSplatManifest(raw)
+	if err != nil {
+		return SplatManifest{}, err
+	}
+	if !engine.IsValidVersionName(m.Version) {
+		return SplatManifest{}, fmt.Errorf("splat 清单版本号无效：%q", m.Version)
+	}
+	if !isHexSHA256(m.SHA256) {
+		return SplatManifest{}, errors.New("splat 清单缺少有效的 sha256（需 64 位十六进制），已拒绝在线下载安装")
+	}
+	if err := validateOnlinePlatform(m.Platform, m.Arch); err != nil {
+		return SplatManifest{}, err
+	}
+	if m.Size <= 0 || m.Size > maxArchiveDownloadBytes {
+		return SplatManifest{}, fmt.Errorf("splat 清单 size 字段无效或超出上限：%d", m.Size)
+	}
+	if _, err := validateOnlineURLs(m.URLs); err != nil {
+		return SplatManifest{}, err
+	}
+	return m, nil
 }
 
 // InstallSplatPackFromZip 校验 SHA-256、安全解压并原子替换单版本高斯扩展包目录 splatDir/current。

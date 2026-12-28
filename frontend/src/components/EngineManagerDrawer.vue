@@ -107,16 +107,38 @@ function formatMB(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function confirmInsecureManifestUrl(url, actionLabel) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'http:') {
+      return window.confirm(
+        `安全提示：${actionLabel}使用明文 HTTP 地址（${parsed.host}）。\n传输内容可能被中间人篡改，进而下载并执行恶意程序；仅建议在可信内网使用。\n确定继续吗？`
+      )
+    }
+  } catch {
+    // 非法地址交给后端统一报错
+  }
+  return true
+}
+
 async function handleCheckRemoteManifest() {
-  if (!manifestUrl.value.trim()) {
+  const url = manifestUrl.value.trim()
+  if (!url) {
     store.updaterError = '请输入 engine-manifest.json 地址'
     return
   }
+  if (!confirmInsecureManifestUrl(url, '引擎清单')) return
   try {
-    fetchedManifest.value = await store.fetchManifest(manifestUrl.value.trim())
+    fetchedManifest.value = await store.fetchManifest(url)
   } catch (err) {
     store.updaterError = err?.message || String(err)
   }
+}
+
+function handleStartEngineInstall() {
+  const url = manifestUrl.value.trim()
+  if (!confirmInsecureManifestUrl(url, '引擎下载安装')) return
+  store.startOnlineEngineInstall(url)
 }
 
 async function handlePickZip() {
@@ -130,15 +152,23 @@ async function handleImportZip() {
 }
 
 async function handleCheckSplatManifest() {
-  if (!splatManifestUrl.value.trim()) {
+  const url = splatManifestUrl.value.trim()
+  if (!url) {
     store.splatUpdaterError = '请输入 splat-manifest.json 地址'
     return
   }
+  if (!confirmInsecureManifestUrl(url, '高斯扩展包清单')) return
   try {
-    fetchedSplatManifest.value = await store.fetchSplatManifest(splatManifestUrl.value.trim())
+    fetchedSplatManifest.value = await store.fetchSplatManifest(url)
   } catch (err) {
     store.splatUpdaterError = err?.message || String(err)
   }
+}
+
+function handleStartSplatInstall() {
+  const url = splatManifestUrl.value.trim()
+  if (!confirmInsecureManifestUrl(url, '高斯扩展包下载安装')) return
+  store.startOnlineSplatInstall(url)
 }
 
 async function handlePickSplatZip() {
@@ -198,16 +228,20 @@ function resetAppManifestUrl() {
 }
 
 async function handleCheckApp() {
+  const url = appManifestUrl.value.trim()
+  if (!confirmInsecureManifestUrl(url, '客户端更新清单')) return
   checkingAppUpdate.value = true
   try {
-    await store.checkAppUpdate(appManifestUrl.value.trim())
+    await store.checkAppUpdate(url)
   } finally {
     checkingAppUpdate.value = false
   }
 }
 
 async function handleStartAppUpdate() {
-  const ok = await store.startAppSelfUpdate(appManifestUrl.value.trim())
+  const url = appManifestUrl.value.trim()
+  if (!confirmInsecureManifestUrl(url, '客户端自更新')) return
+  const ok = await store.startAppSelfUpdate(url)
   if (!ok && store.appUpdateError) {
     message.warning(store.appUpdateError)
   }
@@ -303,7 +337,7 @@ onBeforeUnmount(() => {
               type="button"
               class="am-pill-btn solid-accent"
               :disabled="store.updaterBusy"
-              @click="store.startOnlineEngineInstall(manifestUrl.trim())"
+              @click="handleStartEngineInstall"
             >
               {{ matchedInstalledVersion ? '更新并覆盖安装' : '下载并安装此版本' }}
             </button>
@@ -662,7 +696,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="am-pill-btn solid-accent"
                 :disabled="store.splatUpdaterBusy"
-                @click="store.startOnlineSplatInstall(splatManifestUrl.trim())"
+                @click="handleStartSplatInstall"
               >
                 {{ store.splatToolchain?.source === 'managed' ? '更新并覆盖安装' : '下载并安装' }}
               </button>

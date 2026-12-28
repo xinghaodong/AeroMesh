@@ -68,7 +68,7 @@ func DiscoverEngineRoot(enginesDir, activeEngine string) string {
 			candidates = append(candidates, filepath.Join(cleanEngines, ptr.Previous))
 		}
 	}
-	if activeEngine != "" {
+	if activeEngine != "" && IsValidVersionName(activeEngine) {
 		candidates = append(candidates, filepath.Join(cleanEngines, activeEngine))
 	}
 	candidates = append(candidates, cleanEngines)
@@ -107,8 +107,13 @@ func RelocateODXVenv(odxDir string) error {
 	}
 
 	pyvenvContent := fmt.Sprintf("home = %s\r\ninclude-system-site-packages = false\r\n", filepath.Join(venvDir, "Scripts"))
+	pyExtDir := filepath.Join(venvDir, "lib", "site-packages", "cv2", "python-3.12")
+	// Python 源码里统一用 r"..." 原始字符串，避免路径拼接逃逸；Windows 路径不允许包含双引号或换行。
+	if strings.ContainsAny(sbBin, "\"\r\n") || strings.ContainsAny(pyExtDir, "\"\r\n") {
+		return errors.New("引擎路径包含无法写入 Python 配置的非法字符")
+	}
 	configContent := fmt.Sprintf("BINARIES_PATHS = [r\"%s\"] + BINARIES_PATHS\r\n", sbBin)
-	config312Content := fmt.Sprintf("PYTHON_EXTENSIONS_PATHS = [r'''%s'''] + PYTHON_EXTENSIONS_PATHS\r\n", filepath.Join(venvDir, "lib", "site-packages", "cv2", "python-3.12"))
+	config312Content := fmt.Sprintf("PYTHON_EXTENSIONS_PATHS = [r\"%s\"] + PYTHON_EXTENSIONS_PATHS\r\n", pyExtDir)
 
 	if err := os.WriteFile(filepath.Join(venvDir, "pyvenv.cfg"), []byte(pyvenvContent), 0o644); err != nil {
 		return err

@@ -61,6 +61,9 @@ func (a *App) StartEngineOnlineInstall(manifestURL string) error {
 	if len(manifest.URLs) == 0 {
 		return errors.New("引擎清单未提供任何下载地址")
 	}
+	if !engine.IsValidVersionName(manifest.Version) {
+		return errors.New("引擎清单版本号非法")
+	}
 
 	a.mu.Lock()
 	enginesDir := a.cfg.EnginesDir
@@ -305,11 +308,37 @@ func (a *App) clearAppUpdateCancel() {
 
 // InstallVCRedist runs bundled vc_redist.x64.exe passively when System32 lacks required VC++/OpenMP DLLs.
 func (a *App) InstallVCRedist(installerPath string) error {
-	clean := filepath.Clean(strings.TrimSpace(installerPath))
-	if clean == "" {
+	raw := strings.TrimSpace(installerPath)
+	if raw == "" {
 		return errors.New("未找到 vc_redist 安装程序")
 	}
-	cmd := exec.Command(clean, "/install", "/passive", "/norestart")
+	a.mu.Lock()
+	enginesDir := a.cfg.EnginesDir
+	a.mu.Unlock()
+	if strings.TrimSpace(enginesDir) == "" {
+		return errors.New("引擎目录尚未配置")
+	}
+	enginesAbs, err := filepath.Abs(filepath.Clean(enginesDir))
+	if err != nil {
+		return fmt.Errorf("无法解析引擎目录: %w", err)
+	}
+	cleanAbs, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil {
+		return fmt.Errorf("无法解析 VC++ 运行库路径: %w", err)
+	}
+	rel, err := filepath.Rel(enginesAbs, cleanAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("仅允许运行引擎目录内打包的 redist/vc_redist.x64.exe")
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 3 || !engine.IsValidVersionName(parts[0]) || !strings.EqualFold(parts[1], "redist") || !strings.EqualFold(parts[2], "vc_redist.x64.exe") {
+		return errors.New("仅允许运行引擎目录内打包的 redist/vc_redist.x64.exe")
+	}
+	info, serr := os.Stat(cleanAbs)
+	if serr != nil || info.IsDir() {
+		return errors.New("未找到 vc_redist 安装程序")
+	}
+	cmd := exec.Command(cleanAbs, "/install", "/passive", "/norestart")
 	return cmd.Run()
 }
 

@@ -38,17 +38,25 @@ type partMeta struct {
 	ETag      string `json:"etag,omitempty"`
 }
 
+var errDownloadTooLarge = errors.New("下载内容超出大小上限")
+
 // DownloadWithResume downloads from urls[] into destPath using a .part file and HTTP Range resume.
 // Expired 302 redirect targets trigger a fresh request against the origin URL.
 func DownloadWithResume(ctx context.Context, version string, urls []string, destPath string, expectedSize int64, onProgress ProgressFunc) error {
 	cleanURLs := make([]string, 0, len(urls))
 	for _, u := range urls {
 		if t := strings.TrimSpace(u); t != "" {
+			if _, err := validateRemoteURL(t); err != nil {
+				return fmt.Errorf("下载地址无效: %w", err)
+			}
 			cleanURLs = append(cleanURLs, t)
 		}
 	}
 	if len(cleanURLs) == 0 {
 		return errors.New("下载链接列表为空")
+	}
+	if expectedSize > maxArchiveDownloadBytes {
+		return fmt.Errorf("声明下载大小 (%d MB) 超出允许上限", expectedSize/(1024*1024))
 	}
 
 	destClean := filepath.Clean(destPath)
@@ -99,10 +107,14 @@ func DownloadWithResume(ctx context.Context, version string, urls []string, dest
 }
 
 func downloadSingleOrigin(ctx context.Context, version, originURL, partPath, metaPath string, expectedSize int64, onProgress ProgressFunc) error {
+	maxBytes := expectedSize
+	if maxBytes <= 0 {
+		maxBytes = maxArchiveDownloadBytes
+	}
 	var offset int64
 	if info, err := os.Stat(partPath); err == nil {
 		offset = info.Size()
-		if expectedSize > 0 && offset > expectedSize {
+		if offset > maxBytes {
 			_ = os.Remove(partPath)
 			offset = 0
 		}
@@ -117,12 +129,10 @@ func downloadSingleOrigin(ctx context.Context, version, originURL, partPath, met
 		meta.ETag = ""
 	}
 
-	client := &http.Client{
-		Timeout: 0,
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: 20 * time.Second,
-			IdleConnTimeout:       60 * time.Second,
-		},
+	client := newUpdaterHTTPClient(0)
+	client.Transport = &http.Transport{
+		ResponseHeaderTimeout: 20 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
 	}
 
 	// Retry once from origin if a resumed Range hits an expired signed redirect / invalid range (403/410/416).
@@ -163,6 +173,10 @@ func downloadSingleOrigin(ctx context.Context, version, originURL, partPath, met
 		appendMode := resp.StatusCode == http.StatusPartialContent && offset > 0
 		if !appendMode {
 			offset = 0
+			if resp.ContentLength > maxBytes {
+				_ = resp.Body.Close()
+				return fmt.Errorf("%w：服务器返回大小 %d 字节超过上限 %d 字节", errDownloadTooLarge, resp.ContentLength, maxBytes)
+			}
 		}
 
 		total := expectedSize
@@ -191,15 +205,19 @@ func downloadSingleOrigin(ctx context.Context, version, originURL, partPath, met
 			return err
 		}
 
-		copyErr := streamToFile(ctx, resp.Body, f, version, offset, total, onProgress)
+		copyErr := streamToFile(ctx, resp.Body, f, version, offset, total, maxBytes, onProgress)
 		_ = f.Close()
 		_ = resp.Body.Close()
+		if copyErr != nil && errors.Is(copyErr, errDownloadTooLarge) {
+			// 超出上限的 .part 已不可信，清理后避免下次续传继续拼接。
+			_ = os.Remove(partPath)
+		}
 		return copyErr
 	}
 	return errors.New("断点续传重试失败")
 }
 
-func streamToFile(ctx context.Context, src io.Reader, dst *os.File, version string, startOffset, total int64, onProgress ProgressFunc) error {
+func streamToFile(ctx context.Context, src io.Reader, dst *os.File, version string, startOffset, total, maxBytes int64, onProgress ProgressFunc) error {
 	buf := make([]byte, 128*1024)
 	cur := startOffset
 	lastTick := time.Now()
@@ -244,6 +262,9 @@ func streamToFile(ctx context.Context, src io.Reader, dst *os.File, version stri
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
+			if maxBytes > 0 && cur+int64(n) > maxBytes {
+				return fmt.Errorf("%w：已下载 %d 字节，超过上限 %d 字节", errDownloadTooLarge, cur+int64(n), maxBytes)
+			}
 			if _, werr := dst.Write(buf[:n]); werr != nil {
 				return werr
 			}

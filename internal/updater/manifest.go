@@ -6,6 +6,7 @@
 package updater
 
 import (
+	"aeromesh/internal/engine"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,7 +87,34 @@ func FetchEngineManifest(ctx context.Context, manifestURL string) (EngineManifes
 	if err != nil {
 		return EngineManifest{}, err
 	}
-	return ParseEngineManifest(raw)
+	m, err := ParseEngineManifest(raw)
+	if err != nil {
+		return EngineManifest{}, err
+	}
+	if err := ValidateOnlineEngineManifest(m); err != nil {
+		return EngineManifest{}, err
+	}
+	return m, nil
+}
+
+// ValidateOnlineEngineManifest 校验在线引擎清单的版本号、SHA-256、平台架构与下载地址，缺一即拒。
+func ValidateOnlineEngineManifest(m EngineManifest) error {
+	if !engine.IsValidVersionName(m.Version) {
+		return fmt.Errorf("引擎清单版本号无效：%q（仅允许字母、数字、. _ - +，且不能以点开头）", m.Version)
+	}
+	if !isHexSHA256(m.SHA256) {
+		return errors.New("引擎清单缺少有效的 sha256（需 64 位十六进制），已拒绝在线下载安装")
+	}
+	if err := validateOnlinePlatform(m.Platform, m.Arch); err != nil {
+		return err
+	}
+	if m.Size <= 0 || m.Size > maxArchiveDownloadBytes {
+		return fmt.Errorf("引擎清单 size 字段无效或超出上限：%d", m.Size)
+	}
+	if _, err := validateOnlineURLs(m.URLs); err != nil {
+		return err
+	}
+	return nil
 }
 
 // FetchAppManifest retrieves an AppManifest and evaluates whether a newer version exists.
@@ -133,16 +161,20 @@ func FetchAppManifest(ctx context.Context, currentVersion, manifestURL string) A
 }
 
 func fetchJSONBytes(ctx context.Context, rawURL string, timeout time.Duration) ([]byte, error) {
+	cleanURL := strings.TrimSpace(rawURL)
+	if _, err := validateRemoteURL(cleanURL); err != nil {
+		return nil, err
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimSpace(rawURL), nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cleanURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "AeroMesh-Updater")
 
-	client := &http.Client{Timeout: timeout}
+	client := newUpdaterHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -152,7 +184,7 @@ func fetchJSONBytes(ctx context.Context, rawURL string, timeout time.Duration) (
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	return io.ReadAll(io.LimitReader(resp.Body, maxManifestSize))
 }
 
 // IsNewerVersion performs a dotted numeric comparison, treating a stable release

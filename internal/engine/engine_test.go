@@ -194,3 +194,50 @@ func TestBuildODXCLIArgsAndDirectProgress(t *testing.T) {
 		t.Fatalf("expected stage progress 60, got %v", p)
 	}
 }
+
+func TestVersionNameWhitelistAndPointerSanitize(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "../x", ".downloads", "a/b", `a\b`, "active.json", "engine.json", "v 1"} {
+		if IsValidVersionName(bad) {
+			t.Fatalf("expected %q invalid", bad)
+		}
+	}
+	for _, good := range []string{"v3.8.7-win64", "3.8.7-a", "1.0.0-brush.f0c682c", "v1.2.3+build.4"} {
+		if !IsValidVersionName(good) {
+			t.Fatalf("expected %q valid", good)
+		}
+	}
+
+	enginesDir := t.TempDir()
+	raw := []byte(`{"current":"../outside","previous":"v3.8.6-win64"}`)
+	if err := os.WriteFile(filepath.Join(enginesDir, "active.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ptr, err := LoadActivePointer(enginesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ptr.Current != "" || ptr.Previous != "v3.8.6-win64" {
+		t.Fatalf("expected invalid current filtered, got %+v", ptr)
+	}
+	if err := SaveActivePointer(enginesDir, ActivePointer{Current: "../evil"}); err == nil {
+		t.Fatal("expected SaveActivePointer reject traversal version")
+	}
+}
+
+func TestRelocateODXVenvDoesNotBreakOnQuotesInPath(t *testing.T) {
+	base := t.TempDir()
+	odxDir := filepath.Join(base, "engine'''dir", "odx")
+	if err := RelocateODXVenv(odxDir); err != nil {
+		t.Fatalf("RelocateODXVenv failed on path with quotes: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(odxDir, "venv", "Lib", "site-packages", "cv2", "config-3.12.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "r'''") {
+		t.Fatalf("expected config-3.12.py no longer uses triple-single-quote literal: %s", raw)
+	}
+	if !strings.Contains(string(raw), `r"`) {
+		t.Fatalf("expected raw double-quoted literal in config-3.12.py: %s", raw)
+	}
+}
