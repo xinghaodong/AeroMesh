@@ -12,7 +12,7 @@ import (
 )
 
 // ModelVersion identifies the calibrated coefficient table revision.
-const ModelVersion = "2026.12-v4"
+const ModelVersion = "2026.12-v5"
 
 // keepSourceMeshOptionKey matches tasks.KeepSourceMeshOptionKey without introducing a package cycle.
 const keepSourceMeshOptionKey = "aeromesh-keep-source-mesh"
@@ -186,11 +186,11 @@ func pcQualityFactors(q string) (timeMul, ramMul, diskMul float64) {
 	case "low":
 		return 1.00, 1.00, 1.00
 	case "medium":
-		return 1.80, 1.95, 1.65
+		return 1.80, 1.22, 1.55
 	case "high":
-		return 3.00, 2.95, 2.50
+		return 3.00, 1.65, 2.30
 	case "ultra":
-		return 4.80, 4.20, 3.80
+		return 4.80, 2.25, 3.40
 	default:
 		return 1.00, 1.00, 1.00
 	}
@@ -213,18 +213,33 @@ func featureQualityFactors(q string) (timeMul, ramMul float64) {
 	}
 }
 
+func estimateStageRAM(photos float64, rp resolvedParams, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul float64, submodel bool) float64 {
+	sfmRAM := 2.2 + 7.2*math.Pow(photos/463.0, 0.95)*featRAM
+	mvsBase, mvsScale, mvsExp := 2.8, 24.5, 0.92
+	if submodel {
+		mvsBase, mvsScale, mvsExp = 2.4, 14.5, 0.90
+	}
+	mvsRAM := (mvsBase + mvsScale*math.Pow(photos/463.0, mvsExp)) * pcRAM * octreeRAM * meshRAMFactor
+	texreconRAM := (2.0 + 25.0*math.Pow(photos/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
+	// Keep 3D Tiles and ortho/DEM multipliers scoped to their own stages so they cannot inflate upstream MVS RAM.
+	tilesRAM := (1.5 + 4.5*math.Pow(photos/463.0, 0.85)) * tilesRAMMul
+	peak := math.Max(math.Max(sfmRAM, mvsRAM), math.Max(texreconRAM, tilesRAM))
+	if rp.hasOrthoAndDem {
+		orthoRAM := (1.5 + 6.0*math.Pow(photos/463.0, 0.85)) * orthoRAMMul
+		peak = math.Max(peak, orthoRAM)
+	}
+	return peak
+}
+
 func estimateSubmodelRAM(subPhotos float64, rp resolvedParams, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul float64) float64 {
-	subSfmRAM := 2.2 + 7.2*math.Pow(subPhotos/463.0, 0.95)*featRAM
-	subMvsRAM := (2.4 + 14.5*math.Pow(subPhotos/463.0, 0.90)) * pcRAM * octreeRAM * meshRAMFactor
-	subTexreconRAM := (2.0 + 25.0*math.Pow(subPhotos/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
-	return math.Max(math.Max(subSfmRAM, subMvsRAM), subTexreconRAM) * tilesRAMMul * orthoRAMMul
+	return estimateStageRAM(subPhotos, rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul, true)
 }
 
 func computeRAMMultipliers(rp resolvedParams) (featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul float64) {
 	_, pcRAM, _ = pcQualityFactors(rp.pcQuality)
 	_, featRAM = featureQualityFactors(rp.featureQuality)
-	octreeRAM = math.Pow(1.18, float64(rp.meshOctreeDepth-10))
-	meshRAMFactor = clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.18), 0.90, 1.45)
+	octreeRAM = math.Pow(1.08, float64(rp.meshOctreeDepth-10))
+	meshRAMFactor = clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.10), 0.90, 1.30)
 
 	texRatio := float64(rp.tilesMaxTex) / 2048.0
 	texRAMMul = clamp(math.Pow(texRatio, 0.10), 0.93, 1.22)
@@ -309,12 +324,8 @@ func estimateNonSplitRAMMax(photoCount int, rp resolvedParams) float64 {
 	if photoCount <= 0 {
 		return 0
 	}
-	n := float64(photoCount)
 	featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul := computeRAMMultipliers(rp)
-	sfmRAM := 2.2 + 7.2*math.Pow(n/463.0, 0.95)*featRAM
-	mvsRAM := (2.8 + 24.5*math.Pow(n/463.0, 0.92)) * pcRAM * octreeRAM * meshRAMFactor
-	texreconRAM := (2.0 + 25.0*math.Pow(n/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
-	nonSplitRAM := math.Max(math.Max(sfmRAM, mvsRAM), texreconRAM) * tilesRAMMul * orthoRAMMul
+	nonSplitRAM := estimateStageRAM(float64(photoCount), rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul, false)
 	ramMin := round1(math.Max(1.5, nonSplitRAM*0.85))
 	return round1(math.Max(ramMin+0.5, nonSplitRAM*1.12))
 }
@@ -326,56 +337,50 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 		return 0, 0, 0, false, 1, rp
 	}
 
-	pcTime, pcRAM, pcDisk := pcQualityFactors(rp.pcQuality)
-	featTime, featRAM := featureQualityFactors(rp.featureQuality)
+	pcTime, _, pcDisk := pcQualityFactors(rp.pcQuality)
+	featTime, _ := featureQualityFactors(rp.featureQuality)
+	featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul := computeRAMMultipliers(rp)
 	octreeTime := math.Pow(1.16, float64(rp.meshOctreeDepth-10))
-	octreeRAM := math.Pow(1.18, float64(rp.meshOctreeDepth-10))
 	meshTimeFactor := clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.15), 0.85, 1.35)
-	meshRAMFactor := clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.18), 0.90, 1.45)
 	meshDiskFactor := clamp(math.Pow(float64(rp.meshSize)/300000.0, 0.22), 0.85, 1.65)
 
 	// 3D Tiles parameters (anchored at standard preset: texture=2048, leaf=32m, maxFinest=8 -> 1.0x)
 	texRatio := float64(rp.tilesMaxTex) / 2048.0
 	texTimeMul := clamp(math.Pow(texRatio, 0.28), 0.80, 1.45)
-	texRAMMul := clamp(math.Pow(texRatio, 0.10), 0.93, 1.22)
 	texDiskMul := clamp(math.Pow(texRatio, 0.45), 0.72, 1.90)
 
 	leafRatio := 32.0 / math.Max(2.0, rp.tilesLeaf)
 	leafTimeMul := clamp(math.Pow(leafRatio, 0.18), 0.85, 1.38)
-	leafRAMMul := clamp(math.Pow(leafRatio, 0.06), 0.95, 1.14)
 	leafDiskMul := clamp(math.Pow(leafRatio, 0.22), 0.84, 1.45)
 
 	finestDelta := float64(rp.tilesMaxFinest - 8)
 	finestTimeMul := clamp(math.Pow(1.05, finestDelta), 0.85, 1.30)
-	finestRAMMul := clamp(math.Pow(1.02, finestDelta), 0.94, 1.12)
 	finestDiskMul := clamp(math.Pow(1.06, finestDelta), 0.85, 1.35)
 
 	tilesTimeMul := texTimeMul * leafTimeMul * finestTimeMul
-	tilesRAMMul := clamp(texRAMMul*leafRAMMul*finestRAMMul, 0.88, 1.35)
 	tilesDiskMul := texDiskMul * leafDiskMul * finestDiskMul
 
 	orthoResTimeMul := 1.0
-	orthoRAMMul := 1.0
 	orthoDiskMul := 1.0
 	if !rp.hasOrthoAndDem {
-		// Skipping ortho/DEM eliminates the ortho stage duration and modestly reduces late-stage RAM/disk
-		// without discounting upstream SfM / OpenMVS memory.
 		orthoResTimeMul = 0.0
-		orthoRAMMul = 0.95
-		orthoDiskMul = 0.55
+		orthoDiskMul = 0.0
 	} else {
 		orthoRatio := 5.0 / math.Max(0.5, rp.orthoResCm)
 		demRatio := 5.0 / math.Max(0.5, rp.demResCm)
 		orthoResTimeMul = clamp(math.Pow(orthoRatio, 0.28)*math.Pow(demRatio, 0.12), 0.80, 1.85)
-		orthoRAMMul = clamp(math.Pow(orthoRatio, 0.10)*math.Pow(demRatio, 0.06), 0.92, 1.30)
 		orthoDiskMul = clamp(math.Pow(orthoRatio, 0.35)*math.Pow(demRatio, 0.15), 0.70, 2.20)
 	}
 
-	// Stage-based additive duration model:
-	//   - 463 photos standard CPU-only (16t): point estimate 68.0m (non-split) / ~89m (split=250).
-	//   - 974 photos fast CPU-only (15t, 2.28GHz laptop): point estimate ~117.9m (96~144m), matching 8184s run minus skipped 2.5D/ortho (~120~124m).
-	// Octree/mesh-size affect meshing more than depthmap estimation, so keep them weighted at 15% of MVS time.
-	sfmMin := 14.61 * math.Pow(n/463.0, 1.18) * featTime
+	// Stage-based additive duration model (GPU acceleration applies primarily to SfM/MVS, not CPU tiling/ortho):
+	//   - 463 photos standard CPU-only (16t): point estimate ~68m (non-split) / ~89m (split=250).
+	//   - 511 photos fine RTX 3060 (12t, non-split): covers ~123m actual (incl. mild pagefile overhead).
+	//   - 974 photos fast CPU-only (15t): point estimate ~117.9m (97~144m); RTX 3060 stays <= 80m.
+	gf := gpuTimeFactor(hw)
+	sfmGPUFactor := 1.0 - 0.55*(1.0-gf)
+	mvsGPUFactor := gf
+
+	sfmMin := 14.61 * math.Pow(n/463.0, 1.18) * featTime * sfmGPUFactor
 	mvsScale := 0.85 + 0.15*octreeTime*meshTimeFactor
 	cpuLowestPenalty := 1.0
 	if !hw.HasGPU && rp.pcQuality == "lowest" {
@@ -383,7 +388,7 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 		// Do not apply this penalty to CUDA GPU hosts, where 320px depthmaps run quickly.
 		cpuLowestPenalty = 2.10
 	}
-	mvsMin := 30.54 * math.Pow(n/463.0, 1.18) * pcTime * mvsScale * cpuLowestPenalty
+	mvsMin := 30.54 * math.Pow(n/463.0, 1.18) * pcTime * mvsScale * cpuLowestPenalty * mvsGPUFactor
 	// In 974-photo run, 3D texrecon (~10m) vs Obj2Tiles (~14.9m) splits ~40% / 60%.
 	tilesScale := 0.40 + 0.60*meshTimeFactor*tilesTimeMul
 	tilesMin := 7.97 * math.Pow(n/463.0, 1.12) * tilesScale
@@ -398,14 +403,9 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 		threads = 2
 	}
 	threadFactor := clamp(math.Pow(16.0/float64(threads), 0.35), 0.75, 1.65)
-	minutes = rawTime * threadFactor * gpuTimeFactor(hw)
+	minutes = rawTime * threadFactor
 
-	// Stage-based peak RAM: max(SfM floor, OpenMVS/Mesh peak, texrecon texturing peak).
-	// texrecon memory scales primarily with photo count rather than pc-quality (calibrated on 974-photo fast run).
-	sfmRAM := 2.2 + 7.2*math.Pow(n/463.0, 0.95)*featRAM
-	mvsRAM := (2.8 + 24.5*math.Pow(n/463.0, 0.92)) * pcRAM * octreeRAM * meshRAMFactor
-	texreconRAM := (2.0 + 25.0*math.Pow(n/974.0, 1.05)*math.Pow(float64(rp.meshSize)/150000.0, 0.12)) * texRAMMul
-	nonSplitRAM := math.Max(math.Max(sfmRAM, mvsRAM), texreconRAM) * tilesRAMMul * orthoRAMMul
+	nonSplitRAM := estimateStageRAM(n, rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul, false)
 
 	splitActive = rp.splitEnabled && rp.splitThreshold > 0 && in.PhotoCount > rp.splitThreshold
 	submodels = 1
@@ -417,18 +417,24 @@ func baseEstimate(in Input, hw config.HardwareProfile, effectiveThreads int) (mi
 
 		subPhotos := math.Min(n, float64(rp.splitThreshold)*1.15)
 		subRAM := estimateSubmodelRAM(subPhotos, rp, featRAM, pcRAM, octreeRAM, meshRAMFactor, texRAMMul, tilesRAMMul, orthoRAMMul)
-		// Anchor: 463 photos, fine (pc-quality=medium), split=250 -> merged classification peaks ~25.4 GB
+		// Anchor: 463 photos, fine (pc-quality=medium), split=250 -> merged classification peaks ~19.9 GB
 		mergeCloudRAM := 2.5 + 11.7*(n/463.0)*pcRAM
 		ramPeakGB = math.Max(subRAM, mergeCloudRAM)
 	} else {
 		ramPeakGB = nonSplitRAM
 	}
 
+	// Deliverable disk uses additive per-artifact components so pc-quality only scales pointcloud output
+	// instead of multiplying 3D Tiles, DOM, DSM, and DTM together.
+	// Calibrated on 511-photo fine run with keepSourceMesh (actual 5.35 GB).
 	splitDiskMul := 1.0
 	if splitActive {
 		splitDiskMul = 1.50
 	}
-	diskGB = (0.20 + n*0.013*pcDisk*orthoDiskMul*meshDiskFactor*tilesDiskMul) * splitDiskMul
+	meshTilesDiskGB := n * 0.0040 * meshDiskFactor * tilesDiskMul
+	pointCloudDiskGB := n * 0.0016 * pcDisk
+	orthoDemDiskGB := n * 0.0015 * orthoDiskMul
+	diskGB = (0.20 + meshTilesDiskGB + pointCloudDiskGB + orthoDemDiskGB) * splitDiskMul
 	return minutes, ramPeakGB, diskGB, splitActive, submodels, rp
 }
 

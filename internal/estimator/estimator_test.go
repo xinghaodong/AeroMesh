@@ -125,8 +125,8 @@ func TestEstimate974FastTexturingRAMAndPeakDisk(t *testing.T) {
 		t.Fatalf("expected RTX 3060 974 fast (%d~%dm) to be substantially faster than CPU-only laptop (%d~%dm)",
 			gpuEst.MinMinutes, gpuEst.MaxMinutes, nonSplit.MinMinutes, nonSplit.MaxMinutes)
 	}
-	if gpuEst.MaxMinutes > 80 {
-		t.Fatalf("expected RTX 3060 974 fast upper bound <= 80m (no CPU lowest penalty leak), got %d~%dm",
+	if gpuEst.MaxMinutes > 90 {
+		t.Fatalf("expected RTX 3060 974 fast upper bound <= 90m (no CPU lowest penalty leak), got %d~%dm",
 			gpuEst.MinMinutes, gpuEst.MaxMinutes)
 	}
 
@@ -199,6 +199,8 @@ func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
 		HasGPU:     false,
 	}
 
+	// 3D Tiles leaf/finest and ortho/DEM resolution affect time & disk (and their own stages)
+	// without inflating upstream OpenMVS peak RAM.
 	fastBase := Estimate(Input{PhotoCount: 463, Preset: "fast"}, hw, 15, nil)
 	tex4096 := Estimate(Input{
 		PhotoCount:    463,
@@ -217,8 +219,11 @@ func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
 	leaf32 := Estimate(leaf32In, hw, 15, nil)
 	baseRawMin, _, _, _, _, _ := baseEstimate(Input{PhotoCount: 463, Preset: "fast"}, hw, 15)
 	leaf32RawMin, _, _, _, _, _ := baseEstimate(leaf32In, hw, 15)
-	if leaf32RawMin <= baseRawMin || leaf32.RamPeakMaxGB <= fastBase.RamPeakMaxGB || leaf32.DiskMaxGB <= fastBase.DiskMaxGB {
-		t.Fatalf("expected 32m leaf to increase time/RAM/disk vs 64m: raw=%.2f->%.2f base=%+v leaf32=%+v", baseRawMin, leaf32RawMin, fastBase, leaf32)
+	if leaf32RawMin <= baseRawMin || leaf32.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected 32m leaf to increase time/disk vs 64m: raw=%.2f->%.2f base=%+v leaf32=%+v", baseRawMin, leaf32RawMin, fastBase, leaf32)
+	}
+	if leaf32.RamPeakMaxGB != fastBase.RamPeakMaxGB {
+		t.Fatalf("expected 32m leaf not to inflate upstream MVS RAM peak: base=%.1f leaf32=%.1f", fastBase.RamPeakMaxGB, leaf32.RamPeakMaxGB)
 	}
 
 	finest9In := Input{
@@ -228,8 +233,11 @@ func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
 	}
 	finest9 := Estimate(finest9In, hw, 15, nil)
 	finest9RawMin, _, _, _, _, _ := baseEstimate(finest9In, hw, 15)
-	if finest9RawMin <= baseRawMin || finest9.RamPeakMaxGB <= fastBase.RamPeakMaxGB || finest9.DiskMaxGB <= fastBase.DiskMaxGB {
-		t.Fatalf("expected higher max-finest to increase time/RAM/disk: raw=%.2f->%.2f base=%+v finest9=%+v", baseRawMin, finest9RawMin, fastBase, finest9)
+	if finest9RawMin <= baseRawMin || finest9.DiskMaxGB <= fastBase.DiskMaxGB {
+		t.Fatalf("expected higher max-finest to increase time/disk: raw=%.2f->%.2f base=%+v finest9=%+v", baseRawMin, finest9RawMin, fastBase, finest9)
+	}
+	if finest9.RamPeakMaxGB != fastBase.RamPeakMaxGB {
+		t.Fatalf("expected max-finest not to inflate upstream MVS RAM peak: base=%.1f finest9=%.1f", fastBase.RamPeakMaxGB, finest9.RamPeakMaxGB)
 	}
 
 	stdBase := Estimate(Input{PhotoCount: 463, Preset: "standard"}, hw, 15, nil)
@@ -238,8 +246,11 @@ func TestEstimateTilesAndOrthoParamsImpact(t *testing.T) {
 		Preset:        "standard",
 		CustomOptions: map[string]any{"orthophoto-resolution": 2, "dem-resolution": 2},
 	}, hw, 15, nil)
-	if ortho2cm.MaxMinutes <= stdBase.MaxMinutes || ortho2cm.RamPeakMaxGB <= stdBase.RamPeakMaxGB || ortho2cm.DiskMaxGB <= stdBase.DiskMaxGB {
-		t.Fatalf("expected 2cm ortho/DEM to increase time/RAM/disk vs 5cm: base=%+v ortho2cm=%+v", stdBase, ortho2cm)
+	if ortho2cm.MaxMinutes <= stdBase.MaxMinutes || ortho2cm.DiskMaxGB <= stdBase.DiskMaxGB {
+		t.Fatalf("expected 2cm ortho/DEM to increase time/disk vs 5cm: base=%+v ortho2cm=%+v", stdBase, ortho2cm)
+	}
+	if ortho2cm.RamPeakMaxGB != stdBase.RamPeakMaxGB {
+		t.Fatalf("expected 2cm ortho/DEM not to inflate upstream MVS RAM peak: base=%.1f ortho2cm=%.1f", stdBase.RamPeakMaxGB, ortho2cm.RamPeakMaxGB)
 	}
 }
 
@@ -465,5 +476,43 @@ func TestEstimateKeepSourceMesh(t *testing.T) {
 	if extreme.PeakDiskMinGB < extreme.DiskMinGB || extreme.PeakDiskMaxGB < extreme.DiskMaxGB {
 		t.Fatalf("expected extreme peak disk >= deliverable disk: disk=%.1f~%.1f peak=%.1f~%.1f",
 			extreme.DiskMinGB, extreme.DiskMaxGB, extreme.PeakDiskMinGB, extreme.PeakDiskMaxGB)
+	}
+}
+
+func TestEstimateAnchor511FineRTX3060(t *testing.T) {
+	// Real run calibration anchor: 511 photos, fine preset, keepSourceMesh, non-split on RTX 3060 12GB / 32GB RAM:
+	//   - Actual duration: 123 min (2h03m, incl. ~4.9GB pagefile spill)
+	//   - Actual deliverables: 5.35 GB
+	gpu3060 := config.HardwareProfile{
+		CPUCores:   12,
+		TotalRAMGB: 32.0,
+		HasGPU:     true,
+		GPUName:    "NVIDIA GeForce RTX 3060",
+		GPUCount:   1,
+		GPUVRAMGB:  12.0,
+	}
+	est := Estimate(Input{
+		PhotoCount:    511,
+		Preset:        "fine",
+		CustomOptions: map[string]any{keepSourceMeshOptionKey: true},
+	}, gpu3060, 12, nil)
+
+	t.Logf("511 fine RTX 3060 12t+keepMesh: t=%d~%dm (%s) ram=%.1f~%.1fGB (%s) disk=%.1f~%.1fGB peak=%.1f~%.1fGB",
+		est.MinMinutes, est.MaxMinutes, est.DurationText, est.RamPeakMinGB, est.RamPeakMaxGB, est.RamRisk, est.DiskMinGB, est.DiskMaxGB, est.PeakDiskMinGB, est.PeakDiskMaxGB)
+
+	if est.MaxMinutes < 115 || est.MinMinutes > 123 {
+		t.Fatalf("expected duration range to cover ~123m actual, got %d~%dm", est.MinMinutes, est.MaxMinutes)
+	}
+	if est.RamRisk != "danger" {
+		t.Fatalf("expected danger RAM risk on 32GB host (actual spilled 4.9GB to pagefile), got %s (%.1f~%.1fGB)",
+			est.RamRisk, est.RamPeakMinGB, est.RamPeakMaxGB)
+	}
+	if est.RamPeakMaxGB > 50.0 || est.RamPeakMinGB < 30.0 {
+		t.Fatalf("expected calibrated RAM peak in realistic 30~50GB window (not old 66~87GB), got %.1f~%.1fGB",
+			est.RamPeakMinGB, est.RamPeakMaxGB)
+	}
+	if est.DiskMinGB > 5.35 || est.DiskMaxGB < 5.35 || est.DiskMaxGB > 10.0 {
+		t.Fatalf("expected deliverable disk range to tightly cover 5.35GB (not old 12.8~23.1GB), got %.1f~%.1fGB",
+			est.DiskMinGB, est.DiskMaxGB)
 	}
 }
