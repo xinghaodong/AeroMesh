@@ -594,11 +594,15 @@ function formatBytesMB(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function cropItemStatusLabel(status) {
+function cropItemStatusLabel(item) {
+  const status = typeof item === 'string' ? item : item?.status
   switch (status) {
     case 'exact': return '精确裁剪'
     case 'done': return '已完成'
-    case 'skipped': return '已跳过'
+    case 'skipped':
+      // 仅含立体盒时 2.5D 栅格不适用，用明确措辞替代含糊的「已跳过」
+      if (typeof item === 'object' && String(item?.reason || '').includes('空间立体盒')) return '不参与裁剪'
+      return '已跳过'
     case 'failed': return '失败'
     case 'unavailable': return '不可裁剪'
     case 'unsupported': return '暂不支持'
@@ -1468,6 +1472,14 @@ onBeforeUnmount(() => {
               保留面积：<strong>{{ formatBoundaryAreaSqM(cropExportPlan.keepAreaSqM) }} m²</strong>（{{ Number(cropExportPlan.keepAreaMu || 0).toFixed(2) }} 亩）
             </span>
           </div>
+          <div v-if="cropExportPlan.spatialBoxCount > 0" class="am-small am-secondary" style="margin-top: 6px">
+            <template v-if="cropExportPlan.keepCount === 0 && cropExportPlan.cutCount === 0">
+              立体盒 {{ cropExportPlan.spatialBoxCount }} 个：仅作用于三维成果（倾斜模型 / 点云 / 高斯），用于挖除空中的悬空杂物；DOM / DSM / DTM 为 2.5D 栅格，不参与本次裁剪（如需裁剪请回查看器另画平面框）。
+            </template>
+            <template v-else>
+              平面框作用于全部成果；立体盒 {{ cropExportPlan.spatialBoxCount }} 个仅作用于三维成果（倾斜模型 / 点云 / 高斯），DOM / DSM / DTM 仅按平面框裁剪。
+            </template>
+          </div>
           <div class="am-row-compact" style="margin: 10px 0 4px; gap: 8px">
             <span class="am-small am-secondary" style="white-space: nowrap">导出目录名</span>
             <n-input
@@ -1505,7 +1517,7 @@ onBeforeUnmount(() => {
                   <strong>{{ item.label }}</strong>
                 </div>
                 <span class="am-chip" :class="{ ok: item.status === 'exact' }">
-                  {{ cropItemStatusLabel(item.status) }}
+                  {{ cropItemStatusLabel(item) }}
                   <template v-if="item.originalBytes > 0"> · 原 {{ formatBytesMB(item.originalBytes) }}</template>
                 </span>
               </div>

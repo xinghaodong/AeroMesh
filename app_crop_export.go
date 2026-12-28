@@ -222,7 +222,7 @@ func (a *App) PreviewTaskCropExport(taskID, outName string) (CropExportPlan, err
 			switch {
 			case len(keeps) == 0 && len(cuts) == 0 && len(spatialBoxes) > 0:
 				item.Status = "skipped"
-				item.Reason = fmt.Sprintf("仅含 %d 个空间立体盒（2.5D 栅格不支持三维立体挖洞，已跳过）", len(spatialBoxes))
+				item.Reason = fmt.Sprintf("仅含 %d 个空间立体盒：立体盒只作用于三维成果（倾斜模型 / 点云 / 高斯），2.5D 栅格不参与裁剪（源文件仍在原任务目录，未复制到导出副本）", len(spatialBoxes))
 			case !hasGdalWarp:
 				item.Status = "unavailable"
 				item.Reason = "未在引擎目录检测到 gdalwarp.exe"
