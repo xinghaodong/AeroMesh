@@ -43,6 +43,9 @@ type TaskEstimate struct {
 	RamPeakMinGB      float64  `json:"ramPeakMinGb"`
 	RamPeakMaxGB      float64  `json:"ramPeakMaxGb"`
 	HostRamGB         float64  `json:"hostRamGb"`
+	HostCommitLimitGB float64  `json:"hostCommitLimitGb,omitempty"`
+	HostPageFileGB    float64  `json:"hostPageFileGb,omitempty"`
+	HostCommitAvailGB float64  `json:"hostCommitAvailGb,omitempty"`
 	ParallelTasks     int      `json:"parallelTasks,omitempty"`
 	HostGPU           string   `json:"hostGpu,omitempty"`
 	HostVRAMGB        float64  `json:"hostVramGb,omitempty"`
@@ -521,49 +524,81 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 		parallelTasks = 1
 	}
 
+	ramBudgetForSplit := hw.TotalRAMGB
+	if ramBudgetForSplit > 0 {
+		ramBudgetForSplit = ramBudgetForSplit / float64(parallelTasks)
+	}
+	nonSplitRamMax := estimateNonSplitRAMMax(in.PhotoCount, rp)
+	recNeedSplit, recSplitSize, safeChunkSize, recSplitReason := recommendSplitPlan(in.PhotoCount, ramBudgetForSplit, nonSplitRamMax, rp)
+	splitTip := fmt.Sprintf("split=%d", recSplitSize)
+	if recSplitSize <= 0 {
+		splitTip = "大场景分块"
+	}
+
 	ramRisk := "safe"
 	ramRiskLabel := "内存充裕"
 	advice := ""
 	if hw.TotalRAMGB > 0 {
 		ramBudget := hw.TotalRAMGB / float64(parallelTasks)
 		ratio := ramMax / ramBudget
+		hasCommitLimit := hw.CommitLimitGB > hw.TotalRAMGB
+		commitBudget := 0.0
+		if hasCommitLimit {
+			commitBudget = hw.CommitLimitGB / float64(parallelTasks)
+		}
 		budgetScope := fmt.Sprintf("本机 %.1f GB 物理内存", hw.TotalRAMGB)
 		if parallelTasks > 1 {
-			budgetScope = fmt.Sprintf("%d 并发单任务内存预算 %.1f GB（总 %.1f GB）", parallelTasks, ramBudget, hw.TotalRAMGB)
+			budgetScope = fmt.Sprintf("%d 并发单任务物理预算 %.1f GB（总 %.1f GB）", parallelTasks, ramBudget, hw.TotalRAMGB)
 		}
-		var ramCompare string
-		switch {
-		case ratio >= 1.25:
-			ramCompare = fmt.Sprintf("预计峰值 %.1f GB 已远超%s", ramMax, budgetScope)
-		case ratio > 1.05:
-			ramCompare = fmt.Sprintf("预计峰值 %.1f GB 已超出%s", ramMax, budgetScope)
-		default:
-			ramCompare = fmt.Sprintf("预计峰值 %.1f GB 接近%s", ramMax, budgetScope)
+		withinPagefileFallback := false
+		if ratio > 1.05 {
+			if hasCommitLimit {
+				withinPagefileFallback = ramMax <= commitBudget*0.92 && ratio <= 1.35
+			} else {
+				withinPagefileFallback = ratio <= 1.25
+			}
 		}
+
 		switch {
-		case ratio > 1.05:
+		case ratio > 1.05 && !withinPagefileFallback:
 			ramRisk = "danger"
 			ramRiskLabel = "爆内存高风险"
+			ramCompare := fmt.Sprintf("预计峰值 %.1f GB 已明显超出%s", ramMax, budgetScope)
 			if parallelTasks > 1 {
-				advice = fmt.Sprintf("%s，建议将「同时运行任务数 (-q)」改回 1 或开启分块防并发 OOM。", ramCompare)
+				advice = fmt.Sprintf("%s，建议将「同时运行任务数 (-q)」改回 1 或开启分块（%s）防并发 OOM。", ramCompare, splitTip)
 			} else if !splitActive && in.PhotoCount >= 180 {
 				if rp.pcQuality != "low" && rp.pcQuality != "lowest" {
-					advice = fmt.Sprintf("%s，强烈建议开启分块（split=250）并将点云质量降至 low 防 OOM。", ramCompare)
+					advice = fmt.Sprintf("%s，建议开启分块（%s）并将点云质量降至 low 防 OOM。", ramCompare, splitTip)
 				} else {
-					advice = fmt.Sprintf("%s，强烈建议开启「大场景分块（split=250）」防 OOM。", ramCompare)
+					advice = fmt.Sprintf("%s，建议开启「大场景分块（%s）」防 OOM。", ramCompare, splitTip)
 				}
 			} else if rp.pcQuality != "low" && rp.pcQuality != "lowest" {
 				advice = fmt.Sprintf("%s（%s 点云合并分类阶段吃内存），建议将点云质量降至 low。", ramCompare, rp.pcQuality)
 			} else {
 				advice = fmt.Sprintf("%s，建议关闭其他大内存程序或调小分片阈值。", ramCompare)
 			}
+		case withinPagefileFallback:
+			ramRisk = "warn"
+			ramRiskLabel = "需虚拟内存兜底"
+			commitNote := "系统虚拟内存可兜底但可能变慢"
+			if hasCommitLimit {
+				commitNote = fmt.Sprintf("处于提交上限 %.1f GB 内，将使用虚拟内存兜底并可能变慢", commitBudget)
+			}
+			if parallelTasks > 1 {
+				advice = fmt.Sprintf("预计峰值 %.1f GB 略超%s（%s），可开启分块（%s）或将并发数改回 1。", ramMax, budgetScope, commitNote, splitTip)
+			} else if !splitActive && in.PhotoCount >= 180 {
+				advice = fmt.Sprintf("预计峰值 %.1f GB 略超%s（%s），建议按约 %d 张分块或关闭大内存程序。", ramMax, budgetScope, commitNote, recSplitSize)
+			} else {
+				advice = fmt.Sprintf("预计峰值 %.1f GB 略超%s（%s），建议建模期间关闭浏览器/其他大内存程序。", ramMax, budgetScope, commitNote)
+			}
 		case ratio >= 0.72:
 			ramRisk = "warn"
 			ramRiskLabel = "内存偏紧"
+			ramCompare := fmt.Sprintf("预计峰值 %.1f GB 接近%s", ramMax, budgetScope)
 			if parallelTasks > 1 {
 				advice = fmt.Sprintf("%s，同时跑多任务时建议开启分块或将并发数改回 1。", ramCompare)
 			} else if !splitActive && in.PhotoCount >= 180 {
-				advice = fmt.Sprintf("%s（系统虚拟内存可兜底，一般不会直接崩溃），建议开启分块或关闭大内存程序留出余量。", ramCompare)
+				advice = fmt.Sprintf("%s（系统虚拟内存可兜底，一般不会直接崩溃），可开启分块或关闭大内存程序留出余量。", ramCompare)
 			} else {
 				advice = fmt.Sprintf("%s，建议建模期间关闭浏览器/其他大内存程序。", ramCompare)
 			}
@@ -594,13 +629,6 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 		outputs = append(outputs, "源网格 OBJ")
 	}
 
-	ramBudgetForSplit := hw.TotalRAMGB
-	if ramBudgetForSplit > 0 {
-		ramBudgetForSplit = ramBudgetForSplit / float64(parallelTasks)
-	}
-	nonSplitRamMax := estimateNonSplitRAMMax(in.PhotoCount, rp)
-	recNeedSplit, recSplitSize, safeChunkSize, recSplitReason := recommendSplitPlan(in.PhotoCount, ramBudgetForSplit, nonSplitRamMax, rp)
-
 	return TaskEstimate{
 		ModelVersion:           ModelVersion,
 		PhotoCount:             in.PhotoCount,
@@ -610,6 +638,9 @@ func Estimate(in Input, hw config.HardwareProfile, effectiveThreads int, history
 		RamPeakMinGB:           ramMin,
 		RamPeakMaxGB:           ramMax,
 		HostRamGB:              hw.TotalRAMGB,
+		HostCommitLimitGB:      hw.CommitLimitGB,
+		HostPageFileGB:         hw.PageFileGB,
+		HostCommitAvailGB:      hw.CommitAvailGB,
 		ParallelTasks:          parallelTasks,
 		HostGPU:                hostGPU,
 		HostVRAMGB:             hw.GPUVRAMGB,

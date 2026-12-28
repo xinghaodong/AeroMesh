@@ -806,6 +806,10 @@ onBeforeUnmount(() => {
           </span>
           <div class="am-secondary" style="margin-top: 2px">
             口径说明：内存仅估算任务进程工作集峰值，不含 Windows 系统及其他常驻软件占用
+            <template v-if="estimate.hostCommitLimitGb > 0">
+              <br />
+              内存组成：物理 {{ estimate.hostRamGb }} GB + 页面文件 {{ estimate.hostPageFileGb }} GB = 提交上限 {{ estimate.hostCommitLimitGb }} GB<template v-if="estimate.hostCommitAvailGb > 0">（当前可用提交约 {{ estimate.hostCommitAvailGb }} GB）</template>
+            </template>
           </div>
         </div>
         <div v-if="estimate.advice" class="am-est-advice" :class="estimate.ramRisk">

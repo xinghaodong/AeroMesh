@@ -629,6 +629,7 @@ func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOp
 	hw := a.hw
 	a.mu.Unlock()
 
+	config.RefreshMemoryStatus(&hw)
 	plan := config.ResolveResourcePlan(cfg, hw)
 	a.tasks.SetMaxParallel(plan.EffectiveParallelQueue)
 
@@ -821,6 +822,7 @@ func (a *App) EstimateTask(photoCount int, preset string, customOptions map[stri
 	hw := a.hw
 	a.mu.Unlock()
 
+	config.RefreshMemoryStatus(&hw)
 	plan := config.ResolveResourcePlan(cfg, hw)
 	var history []estimator.HistorySample
 	for _, rec := range a.tasks.List() {

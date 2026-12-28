@@ -36,14 +36,14 @@ var (
 	procGlobalMemoryStatusEx = kernel32Mem.NewProc("GlobalMemoryStatusEx")
 )
 
-func detectTotalRAMBytes() uint64 {
+func detectMemoryStats() (totalPhys, commitLimit, commitAvail uint64) {
 	var st memoryStatusEx
 	st.dwLength = uint32(unsafe.Sizeof(st))
 	r1, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&st)))
 	if r1 == 0 {
-		return 0
+		return 0, 0, 0
 	}
-	return st.ullTotalPhys
+	return st.ullTotalPhys, st.ullTotalPageFile, st.ullAvailPageFile
 }
 
 func detectNvidiaGPU() (hasGPU bool, name string, count int, vramGB float64) {

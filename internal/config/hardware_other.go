@@ -11,22 +11,37 @@ import (
 	"strings"
 )
 
-func detectTotalRAMBytes() uint64 {
+func detectMemoryStats() (totalPhys, commitLimit, commitAvail uint64) {
 	raw, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return 0
+		return 0, 0, 0
 	}
+	var swapTotal, memAvail, swapFree uint64
 	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.HasPrefix(line, "MemTotal:") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				if kb, perr := strconv.ParseUint(fields[1], 10, 64); perr == nil {
-					return kb * 1024
-				}
-			}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		kb, perr := strconv.ParseUint(fields[1], 10, 64)
+		if perr != nil {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			totalPhys = kb * 1024
+		case "SwapTotal:":
+			swapTotal = kb * 1024
+		case "MemAvailable:":
+			memAvail = kb * 1024
+		case "SwapFree:":
+			swapFree = kb * 1024
 		}
 	}
-	return 0
+	if totalPhys > 0 && swapTotal > 0 {
+		commitLimit = totalPhys + swapTotal
+		commitAvail = memAvail + swapFree
+	}
+	return totalPhys, commitLimit, commitAvail
 }
 
 func detectNvidiaGPU() (hasGPU bool, name string, count int, vramGB float64) {

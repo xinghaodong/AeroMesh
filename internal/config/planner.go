@@ -10,14 +10,41 @@ import (
 	"runtime"
 )
 
-// HardwareProfile describes host CPU logical threads, physical memory, and optional NVIDIA GPU.
+// HardwareProfile describes host CPU logical threads, physical memory, Windows commit/pagefile limits, and optional NVIDIA GPU.
 type HardwareProfile struct {
-	CPUCores   int     `json:"cpuCores"`
-	TotalRAMGB float64 `json:"totalRamGb"`
-	HasGPU     bool    `json:"hasGpu"`
-	GPUName    string  `json:"gpuName,omitempty"`
-	GPUCount   int     `json:"gpuCount,omitempty"`
-	GPUVRAMGB  float64 `json:"gpuVramGb,omitempty"`
+	CPUCores      int     `json:"cpuCores"`
+	TotalRAMGB    float64 `json:"totalRamGb"`
+	CommitLimitGB float64 `json:"commitLimitGb,omitempty"`
+	PageFileGB    float64 `json:"pageFileGb,omitempty"`
+	CommitAvailGB float64 `json:"commitAvailGb,omitempty"`
+	HasGPU        bool    `json:"hasGpu"`
+	GPUName       string  `json:"gpuName,omitempty"`
+	GPUCount      int     `json:"gpuCount,omitempty"`
+	GPUVRAMGB     float64 `json:"gpuVramGb,omitempty"`
+}
+
+func bytesToGBRound1(b uint64) float64 {
+	return math.Round((float64(b)/(1024*1024*1024))*10) / 10
+}
+
+// RefreshMemoryStatus updates host physical RAM, commit limit, pagefile size, and current available commit in-place.
+func RefreshMemoryStatus(hw *HardwareProfile) {
+	if hw == nil {
+		return
+	}
+	physBytes, commitLimitBytes, commitAvailBytes := detectMemoryStats()
+	if physBytes > 0 {
+		hw.TotalRAMGB = bytesToGBRound1(physBytes)
+	}
+	if commitLimitBytes > physBytes && physBytes > 0 {
+		hw.CommitLimitGB = bytesToGBRound1(commitLimitBytes)
+		hw.PageFileGB = math.Round((float64(commitLimitBytes-physBytes)/(1024*1024*1024))*10) / 10
+		hw.CommitAvailGB = bytesToGBRound1(commitAvailBytes)
+	} else {
+		hw.CommitLimitGB = 0
+		hw.PageFileGB = 0
+		hw.CommitAvailGB = 0
+	}
 }
 
 // ResourcePlan holds resolved concurrency and thread limits derived from config and hardware.
@@ -34,23 +61,22 @@ type ResourcePlan struct {
 	Summary                 string          `json:"summary"`
 }
 
-// DetectHardware reads host logical CPU count, physical RAM, and NVIDIA GPU metadata.
+// DetectHardware reads host logical CPU count, physical/virtual memory stats, and NVIDIA GPU metadata.
 func DetectHardware() HardwareProfile {
 	cores := runtime.NumCPU()
 	if cores < 1 {
 		cores = 1
 	}
-	ramBytes := detectTotalRAMBytes()
-	ramGB := math.Round((float64(ramBytes)/(1024*1024*1024))*10) / 10
 	hasGPU, gpuName, gpuCount, gpuVRAMGB := detectNvidiaGPU()
-	return HardwareProfile{
-		CPUCores:   cores,
-		TotalRAMGB: ramGB,
-		HasGPU:     hasGPU,
-		GPUName:    gpuName,
-		GPUCount:   gpuCount,
-		GPUVRAMGB:  gpuVRAMGB,
+	hw := HardwareProfile{
+		CPUCores:  cores,
+		HasGPU:    hasGPU,
+		GPUName:   gpuName,
+		GPUCount:  gpuCount,
+		GPUVRAMGB: gpuVRAMGB,
 	}
+	RefreshMemoryStatus(&hw)
+	return hw
 }
 
 // HardwareCaps computes safe maximum manual overrides supported by the current machine.

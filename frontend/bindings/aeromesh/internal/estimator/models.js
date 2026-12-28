@@ -76,6 +76,27 @@ export class TaskEstimate {
              * @member
              * @type {number | undefined}
              */
+            this["hostCommitLimitGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["hostPageFileGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["hostCommitAvailGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
             this["parallelTasks"] = undefined;
         }
         if (/** @type {any} */(false)) {
@@ -222,10 +243,10 @@ export class TaskEstimate {
      * @returns {TaskEstimate}
      */
     static createFrom($$source = {}) {
-        const $$createField18_0 = $$createType0;
+        const $$createField21_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("expectedOutputs" in $$parsedSource) {
-            $$parsedSource["expectedOutputs"] = $$createField18_0($$parsedSource["expectedOutputs"]);
+            $$parsedSource["expectedOutputs"] = $$createField21_0($$parsedSource["expectedOutputs"]);
         }
         return new TaskEstimate(/** @type {Partial<TaskEstimate>} */($$parsedSource));
     }

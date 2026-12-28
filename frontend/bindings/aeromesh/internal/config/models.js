@@ -88,7 +88,7 @@ export class AppConfig {
 }
 
 /**
- * HardwareProfile describes host CPU logical threads, physical memory, and optional NVIDIA GPU.
+ * HardwareProfile describes host CPU logical threads, physical memory, Windows commit/pagefile limits, and optional NVIDIA GPU.
  */
 export class HardwareProfile {
     /**
@@ -109,6 +109,27 @@ export class HardwareProfile {
              * @type {number}
              */
             this["totalRamGb"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["commitLimitGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["pageFileGb"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["commitAvailGb"] = undefined;
         }
         if (!("hasGpu" in $$source)) {
             /**

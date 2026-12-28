@@ -2,6 +2,7 @@ package estimator
 
 import (
 	"aeromesh/internal/config"
+	"strings"
 	"testing"
 )
 
@@ -514,5 +515,71 @@ func TestEstimateAnchor511FineRTX3060(t *testing.T) {
 	if est.DiskMinGB > 5.35 || est.DiskMaxGB < 5.35 || est.DiskMaxGB > 10.0 {
 		t.Fatalf("expected deliverable disk range to tightly cover 5.35GB (not old 12.8~23.1GB), got %.1f~%.1fGB",
 			est.DiskMinGB, est.DiskMaxGB)
+	}
+}
+
+func TestEstimateVirtualMemoryFallbackGrading(t *testing.T) {
+	// 511 standard on 31.3GB physical + 14.5GB pagefile (commitLimit=45.8GB, low CommitAvail=15.5GB):
+	// ramMax is slightly above physical (within 1.35x and 0.92*commitLimit) -> warn ("需虚拟内存兜底"), NOT danger!
+	hw := config.HardwareProfile{
+		CPUCores:      16,
+		TotalRAMGB:    31.3,
+		CommitLimitGB: 45.8,
+		PageFileGB:    14.5,
+		CommitAvailGB: 15.5,
+		HasGPU:        false,
+	}
+	in := Input{PhotoCount: 511, Preset: "standard"}
+	est := Estimate(in, hw, 15, nil)
+	t.Logf("511 std on 31.3G+14.5G: ram=%.1f~%.1fGB risk=%s (%s) rec=%d advice=%s",
+		est.RamPeakMinGB, est.RamPeakMaxGB, est.RamRisk, est.RamRiskLabel, est.RecommendedSplit, est.Advice)
+
+	if est.RamPeakMaxGB <= hw.TotalRAMGB {
+		t.Fatalf("expected 511 std peak %.1fGB to exceed physical %.1fGB for test premise", est.RamPeakMaxGB, hw.TotalRAMGB)
+	}
+	if est.RamRisk != "warn" || est.RamRiskLabel != "需虚拟内存兜底" {
+		t.Fatalf("expected warn/需虚拟内存兜底 when slightly above physical and inside commit limit (low CommitAvail must NOT force danger), got %s/%s",
+			est.RamRisk, est.RamRiskLabel)
+	}
+	if strings.Contains(est.Advice, "强烈建议") || strings.Contains(est.Advice, "split=250") {
+		t.Fatalf("expected mild dynamic advice without 强烈建议 or hardcoded split=250, got %q", est.Advice)
+	}
+	if est.HostCommitLimitGB != 45.8 || est.HostPageFileGB != 14.5 || est.HostCommitAvailGB != 15.5 {
+		t.Fatalf("expected commit/pagefile metadata propagated, got limit=%.1f page=%.1f avail=%.1f",
+			est.HostCommitLimitGB, est.HostPageFileGB, est.HostCommitAvailGB)
+	}
+	// Virtual memory must NOT widen physical-based split recommendation.
+	noCommitHW := hw
+	noCommitHW.CommitLimitGB = 0
+	noCommitHW.PageFileGB = 0
+	noCommitHW.CommitAvailGB = 0
+	noCommitEst := Estimate(in, noCommitHW, 15, nil)
+	if est.RecommendedSplit != noCommitEst.RecommendedSplit || est.SafeChunkSize != noCommitEst.SafeChunkSize {
+		t.Fatalf("expected commit limit not to affect split recommendation: with=%d/%d without=%d/%d",
+			est.RecommendedSplit, est.SafeChunkSize, noCommitEst.RecommendedSplit, noCommitEst.SafeChunkSize)
+	}
+
+	// Exceeding 0.92 * commitLimit should still trigger danger.
+	tightCommitHW := hw
+	tightCommitHW.CommitLimitGB = 34.0
+	tightCommitHW.PageFileGB = 2.7
+	tightEst := Estimate(in, tightCommitHW, 15, nil)
+	if tightEst.RamRisk != "danger" {
+		t.Fatalf("expected danger when ramMax (%.1f) exceeds 0.92*commitLimit (%.1f), got %s/%s",
+			tightEst.RamPeakMaxGB, 34.0*0.92, tightEst.RamRisk, tightEst.RamRiskLabel)
+	}
+	if strings.Contains(tightEst.Advice, "split=250") {
+		t.Fatalf("expected danger advice to use dynamic recSplitSize=%d instead of hardcoded split=250, got %q",
+			tightEst.RecommendedSplit, tightEst.Advice)
+	}
+
+	// Exceeding 1.35 * physical should trigger danger even if pagefile is huge.
+	hugePageHW := hw
+	hugePageHW.CommitLimitGB = 128.0
+	hugePageHW.PageFileGB = 96.7
+	fineEst := Estimate(Input{PhotoCount: 511, Preset: "fine"}, hugePageHW, 15, nil)
+	if fineEst.RamRisk != "danger" {
+		t.Fatalf("expected danger when ramMax (%.1f) exceeds 1.35*physical (%.1f) even with huge pagefile, got %s/%s",
+			fineEst.RamPeakMaxGB, 31.3*1.35, fineEst.RamRisk, fineEst.RamRiskLabel)
 	}
 }
