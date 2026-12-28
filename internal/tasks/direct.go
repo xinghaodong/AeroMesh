@@ -56,7 +56,7 @@ func (m *Manager) EnqueueDirect(
 	schema []OptionSchemaItem,
 ) (TaskRecord, error) {
 	if runner == nil {
-		return TaskRecord{}, errors.New("ODX 引擎尚未就绪，请先启动引擎")
+		return TaskRecord{}, errors.New("ODX 引擎尚未就绪，请等待自动初始化完成")
 	}
 	if len(images) == 0 {
 		return TaskRecord{}, errors.New("未找到有效航拍图片")

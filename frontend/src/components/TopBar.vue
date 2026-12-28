@@ -74,7 +74,7 @@ function openSettings() {
         <template #trigger>
           <span style="display: inline-flex">
             <button type="button" class="am-pill-btn soft-accent" :disabled="!store.isEngineRunning" @click="openNewTask">
-              <n-icon size="13"><AddOutline /></n-icon>
+              <n-icon size="14"><AddOutline /></n-icon>
               <span>新建任务</span>
             </button>
           </span>

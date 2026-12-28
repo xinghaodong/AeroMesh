@@ -245,7 +245,7 @@ func (b *DirectODXBackend) RunTask(
 	b.mu.RUnlock()
 
 	if !running || odxDir == "" {
-		return errors.New("ODX 引擎未就绪，请先启动引擎")
+		return errors.New("ODX 引擎未就绪，请等待自动初始化完成")
 	}
 
 	env, err := BuildODXEnv(odxDir, workDir, ktx2Threads)

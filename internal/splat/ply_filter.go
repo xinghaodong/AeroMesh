@@ -333,6 +333,18 @@ func (h *gaussianPLYHeader) readScalar(rec []byte, idx int) (float64, error) {
 		return float64(math.Float32frombits(binary.LittleEndian.Uint32(rec[off : off+4]))), nil
 	case "double", "float64":
 		return math.Float64frombits(binary.LittleEndian.Uint64(rec[off : off+8])), nil
+	case "char", "int8":
+		return float64(int8(rec[off])), nil
+	case "uchar", "uint8":
+		return float64(rec[off]), nil
+	case "short", "int16":
+		return float64(int16(binary.LittleEndian.Uint16(rec[off : off+2]))), nil
+	case "ushort", "uint16":
+		return float64(binary.LittleEndian.Uint16(rec[off : off+2])), nil
+	case "int", "int32":
+		return float64(int32(binary.LittleEndian.Uint32(rec[off : off+4]))), nil
+	case "uint", "uint32":
+		return float64(binary.LittleEndian.Uint32(rec[off : off+4])), nil
 	default:
 		return 0, fmt.Errorf("属性类型不支持: %s", h.propTypes[idx])
 	}
