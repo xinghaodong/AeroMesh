@@ -150,6 +150,8 @@ func CropAndTilePointCloud(ctx context.Context, opts CropOptions) error {
 		args = append(args, "--build-tiles")
 	}
 
+	// 已知限制（2B1 暂缓，见 docs/security-hardening.md）：Windows 下 CommandContext 仅终止直接子进程，
+	// 其派生的孙进程可能残留并继续占用 CPU / 写入临时目录，后续统一迁移到 internal/proc 进程树托管。
 	cmd := exec.CommandContext(ctx, tools.PythonExe, args...)
 	cmd.Env = env
 	hideSubprocessWindow(cmd)

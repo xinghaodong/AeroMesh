@@ -2,7 +2,7 @@
 
 > 审计基线：commit `26e8ee1`（0.1.5，2026-12-28）
 > 审计范围：Go 代码、`frontend/src`、CI、打包脚本
-> 文档状态：第一批、第二批 2A 已完成；2B/2C 待开发（排期见第四节）
+> 文档状态：第一批、第二批 2A 已完成；2B/2C 暂缓（原因与触发条件见第五节决策记录）
 > 定位：本地 Windows 桌面端威胁模型（更新链路 / 路径穿越 / 进程与任务状态机）
 
 ---
@@ -52,9 +52,9 @@
 | 子批次 | 内容 | 预估 |
 | :--- | :--- | :--- |
 | **2A（已完成）** | H10 单实例锁 + H7 任务子操作登记 + H9 切目录全局门与 Reload 清理 + **H6 低成本防线（Remove 查 `cancels`）** | ~300–400 行，1 天 |
-| **2B1** | 抽 `internal/proc` 统一子进程托管（Job Object / 进程组 + 正确 Wait + 长行日志读加固 M17），替换 8 个调用点；并入 M12（Start/Stop 复活竞态） | ~350–450 行，1.5 天 |
-| **2B2** | `CREATE_SUSPENDED` 先绑 Job 再恢复、M13（Wait 后不再 taskkill 防 PID 复用），实机验证残留进程 | ~100–200 行，1–1.5 天（实机验证为准） |
-| **2C** | H6 完整取消中间态与真实退出等待、merge/cleanup 的 `ctx` 检查 | ~150–200 行，0.5–1 天 |
+| **2B1（暂缓）** | 抽 `internal/proc` 统一子进程托管（Job Object / 进程组 + 正确 Wait + 长行日志读加固 M17），替换 8 个调用点；并入 M12（Start/Stop 复活竞态） | ~350–450 行，1.5 天 |
+| **2B2（暂缓）** | `CREATE_SUSPENDED` 先绑 Job 再恢复、M13（Wait 后不再 taskkill 防 PID 复用），实机验证残留进程 | ~100–200 行，1–1.5 天（实机验证为准） |
+| **2C（暂缓）** | H6 完整取消中间态与真实退出等待、merge/cleanup 的 `ctx` 检查 | ~150–200 行，0.5–1 天 |
 
 ### 3.2 2A 设计要点（已完成）
 
@@ -89,7 +89,7 @@
 - `Manager.Reload` 前停止并等待 direct 队列清空（`directRunning == 0`），清空 `cancels`、`directQueue`、`logPending`、`logs`。
 - 顺手修复 `a.paths` 与 `m.dataDir` 的无锁读竞态（M22），统一加锁快照 getter。
 
-### 3.3 2B 设计要点（待开发）
+### 3.3 2B 设计要点（暂缓）
 
 **M12（并入 2B1）**
 
@@ -106,7 +106,7 @@
   - 输出读取改用 `bufio.Reader` 分段截断超长行并检查错误，修复 M17（Scanner 超长行停读导致子进程写管道阻塞），pending 设上限。
 - 替换调用点：`internal/terrain/terrain.go`、`internal/meshcrop/meshcrop.go`、`internal/pccrop/pccrop.go`、`crop_gdal.go`、`internal/splat/brush.go`、`internal/splat/gotiler.go`、`internal/engine/supervisor_windows.go`、`supervisor_unix.go`、`direct_odx.go`、`portable.go`。
 
-### 3.4 2C 设计要点（待开发）
+### 3.4 2C 设计要点（暂缓）
 
 - 取消状态：对正在执行进程的任务，`Cancel` 不再立即写 `StateCanceled`，改为记录取消请求（中间态或字段），待执行 goroutine 收到进程退出确认后由 `finishDirectFailure` 写终态；
 - `Remove` 等待任务真实退出（或依赖 2A 的 `cancels` 门与 2C 的退出确认）；
@@ -149,3 +149,4 @@
 | 2026-12-28 | 2A 单实例采用当前用户全局锁，而非 WorkDir 级锁 | 配置统一存于 `%APPDATA%\AeroMesh\config.json`，同用户双开必然同 WorkDir；全局锁最简单且不误伤 |
 | 2026-12-28 | M12 并入 2B1，不混入 2A | 属引擎生命周期状态机，与目录/单实例保护验收边界不同 |
 | 2026-12-28 | H6 的 Remove 查 `cancels` 防线提前到 2A | 几行代码即可阻止“取消后立即删除正在写目录”的最伤数据路径，无需等完整中间态 |
+| 2026-12-29 | 2B/2C 整体暂缓 | 2A 已封闭主要数据丢失路径；H8/M12 更多表现为取消后残留孤儿进程或引擎启停竞态，属可恢复问题，但改造涉及 6+ 子进程调用点与 Windows 实机反复验证，当前投入产出比不高。已在 terrain / meshcrop / pccrop / crop_gdal / brush / gotiler 六处 `exec.CommandContext` 调用点加注释标记已知限制；若后续出现“取消后仍有 python/Obj2Tiles/pdal 残留”等实际反馈，再按 2B1 最小范围推进 |

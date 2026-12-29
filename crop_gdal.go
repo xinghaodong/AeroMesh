@@ -152,6 +152,8 @@ func runGdalCommandStream(ctx context.Context, exe string, args []string, onLog 
 }
 
 func runGdalCommandStreamWithEnv(ctx context.Context, exe string, args []string, env []string, onLog func(string)) error {
+	// 已知限制（2B1 暂缓，见 docs/security-hardening.md）：Windows 下 CommandContext 仅终止直接子进程，
+	// 其派生的孙进程可能残留并继续占用 CPU / 写入临时目录，后续统一迁移到 internal/proc 进程树托管。
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = env
 	hideSplatSubprocess(cmd)

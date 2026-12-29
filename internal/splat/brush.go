@@ -70,6 +70,8 @@ func BuildBrushCommand(ctx context.Context, opts BrushOptions) (*exec.Cmd, error
 		args = append(args, "--sh-degree", strconv.Itoa(opts.SHDegree))
 	}
 
+	// 已知限制（2B1 暂缓，见 docs/security-hardening.md）：Windows 下 CommandContext 仅终止直接子进程，
+	// 其派生的孙进程可能残留并继续占用 CPU / 写入临时目录，后续统一迁移到 internal/proc 进程树托管。
 	cmd := exec.CommandContext(ctx, opts.BrushExe, args...)
 	cmd.Dir = filepath.Clean(workDir)
 
