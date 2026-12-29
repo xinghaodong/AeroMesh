@@ -137,10 +137,18 @@ func NewManager(workDir string, sink EventSink) *Manager {
 // Reload switches storage paths, loads tasks.json, and discovers existing DataDir tasks.
 func (m *Manager) Reload(workDir string) error {
 	m.mu.Lock()
+	if m.directRunning > 0 || len(m.cancels) > 0 {
+		m.mu.Unlock()
+		return errors.New("仍有建模任务正在运行或进程退出中，无法切换工作区")
+	}
 	m.workDir = filepath.Clean(workDir)
 	m.dataDir = filepath.Join(m.workDir, "data")
 	m.tasks = make(map[string]*TaskRecord)
 	m.logs = make(map[string]*engine.RingLog)
+	m.logPending = make(map[string][]string)
+	m.cancels = make(map[string]context.CancelFunc)
+	m.directQueue = nil
+	m.directRunning = 0
 
 	metaPath := filepath.Join(m.workDir, "tasks.json")
 	if raw, err := os.ReadFile(metaPath); err == nil {
@@ -387,6 +395,10 @@ func (m *Manager) Remove(taskID string, client *nodeodx.Client, deleteFiles bool
 		m.mu.Unlock()
 		return errors.New("请先取消运行中或排队中的任务后再移除")
 	}
+	if _, exiting := m.cancels[taskID]; exiting {
+		m.mu.Unlock()
+		return errors.New("任务进程仍在退出中，请稍后再删除")
+	}
 	nodeUUID := rec.NodeUUID
 	dataDir := m.dataDir
 	m.mu.Unlock()
@@ -406,6 +418,10 @@ func (m *Manager) Remove(taskID string, client *nodeodx.Client, deleteFiles bool
 		if isActiveState(cur.Status) {
 			m.mu.Unlock()
 			return errors.New("请先取消运行中或排队中的任务后再移除")
+		}
+		if _, exiting := m.cancels[taskID]; exiting {
+			m.mu.Unlock()
+			return errors.New("任务进程仍在退出中，请稍后再删除")
 		}
 		delete(m.tasks, taskID)
 		delete(m.logs, taskID)
@@ -832,6 +848,13 @@ func (m *Manager) HasRunningTask() bool {
 		}
 	}
 	return false
+}
+
+// HasActiveExecutions reports whether any direct job is running or its process is still exiting.
+func (m *Manager) HasActiveExecutions() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.directRunning > 0 || len(m.cancels) > 0
 }
 
 func (m *Manager) saveLocked() error {

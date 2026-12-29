@@ -65,6 +65,12 @@ type App struct {
 	terrainCancels     map[string]context.CancelFunc
 	splatCancels       map[string]context.CancelFunc
 	cropExportCancels  map[string]context.CancelFunc
+	// opGate 控制存储目录切换：长任务准入持有共享读锁，SaveSettings 切换目录时独占写锁。
+	opGate sync.RWMutex
+	// taskOps 记录任务级子操作（地形切片 / 高斯泼溅 / 真裁剪导出），防止删除任务时与其并发写同一目录。
+	taskOps map[string]string
+	// removingTasks 标记正在删除的任务，防止子操作在删除过程中启动。
+	removingTasks map[string]bool
 }
 
 type appTaskSink struct {
@@ -140,6 +146,8 @@ func NewApp(embeddedAssets embed.FS) *App {
 		terrainCancels:    make(map[string]context.CancelFunc),
 		splatCancels:      make(map[string]context.CancelFunc),
 		cropExportCancels: make(map[string]context.CancelFunc),
+		taskOps:           make(map[string]string),
+		removingTasks:     make(map[string]bool),
 	}
 	sink := &appTaskSink{
 		app:        a,
@@ -425,8 +433,15 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	a.mu.Unlock()
 
 	pathsChanged := nextEngines != oldEngines || nextWork != oldWork
-	if pathsChanged && a.hasActiveModelingTasks() {
-		return a.GetOverview(), errors.New("当前有建模任务正在运行，请等待完成后再修改存储目录")
+	if pathsChanged {
+		if reason := a.blockingWorkReason(); reason != "" {
+			return a.GetOverview(), errors.New(reason)
+		}
+		a.opGate.Lock()
+		defer a.opGate.Unlock()
+		if reason := a.blockingWorkReason(); reason != "" {
+			return a.GetOverview(), errors.New(reason)
+		}
 	}
 
 	maxQ, maxT := config.HardwareCaps(hw)
@@ -490,7 +505,9 @@ func (a *App) SaveSettings(enginesDir, workDir string, parallelQueue, maxConcurr
 	a.backend.UpdateRuntimeLimits(plan.EffectiveKtx2Threads)
 	if pathsChanged {
 		a.viewer.UpdateDataDir(nextPaths.DataDir)
-		_ = a.tasks.Reload(nextPaths.WorkDir)
+		if rerr := a.tasks.Reload(nextPaths.WorkDir); rerr != nil {
+			return a.GetOverview(), fmt.Errorf("切换工作区失败: %w", rerr)
+		}
 		_ = a.backend.Stop()
 		go a.ensureEngineReady()
 	}
@@ -602,6 +619,8 @@ func (a *App) EnqueueTask(taskName, photoDir, preset string) (tasks.TaskRecord, 
 
 // EnqueueTaskWithOptions scans photoDir, validates optional custom ODX overrides, and executes ODX directly.
 func (a *App) EnqueueTaskWithOptions(taskName, photoDir, preset string, customOptions map[string]any) (tasks.TaskRecord, error) {
+	release := a.beginSharedOp()
+	defer release()
 	if !a.backend.IsRunning() {
 		return tasks.TaskRecord{}, errors.New("引擎未启动，请先启动 ODX 引擎")
 	}
@@ -654,6 +673,35 @@ func (a *App) CancelTask(taskID string) error {
 
 // RemoveTask deletes a finished/canceled/failed task from the queue list, optionally deleting its DataDir output folder.
 func (a *App) RemoveTask(taskID string, deleteFiles bool) error {
+	a.mu.Lock()
+	if a.removingTasks[taskID] {
+		a.mu.Unlock()
+		return errors.New("该任务正在删除中，请稍候")
+	}
+	if op, exists := a.taskOps[taskID]; exists {
+		a.mu.Unlock()
+		return fmt.Errorf("该任务正在执行「%s」，请等待完成或取消后再删除", op)
+	}
+	if _, running := a.terrainCancels[taskID]; running {
+		a.mu.Unlock()
+		return fmt.Errorf("该任务正在执行「%s」，请等待完成或取消后再删除", taskOpTerrain)
+	}
+	if _, running := a.splatCancels[taskID]; running {
+		a.mu.Unlock()
+		return fmt.Errorf("该任务正在执行「%s」，请等待完成或取消后再删除", taskOpSplat)
+	}
+	if _, running := a.cropExportCancels[taskID]; running {
+		a.mu.Unlock()
+		return fmt.Errorf("该任务正在执行「%s」，请等待完成或取消后再删除", taskOpCropExport)
+	}
+	a.removingTasks[taskID] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.removingTasks, taskID)
+		a.mu.Unlock()
+	}()
+
 	var client *nodeodx.Client
 	if baseURL, token, ok := a.backend.Endpoint(); ok {
 		client = nodeodx.NewClient(baseURL, token)
@@ -681,7 +729,7 @@ func (a *App) OpenTaskPreview(taskID string) (string, error) {
 	if ok && rec.NodeUUID != "" {
 		dirUUID = rec.NodeUUID
 	}
-	if err := viewer.ValidateDataSubdir(a.paths.DataDir, dirUUID); err != nil {
+	if err := viewer.ValidateDataSubdir(a.snapshotDataDir(), dirUUID); err != nil {
 		return "", err
 	}
 	_, previewURL, ok := a.viewer.TaskTilesURL(dirUUID)
@@ -702,7 +750,8 @@ func (a *App) OpenRawDirPreview(dirPath string) (string, error) {
 	if clean == "" || clean == "." {
 		return "", errors.New("预览目录为空")
 	}
-	dataAbs, err := filepath.Abs(a.paths.DataDir)
+	dataDir := a.snapshotDataDir()
+	dataAbs, err := filepath.Abs(dataDir)
 	if err != nil {
 		return "", fmt.Errorf("解析数据目录失败: %w", err)
 	}
@@ -714,7 +763,7 @@ func (a *App) OpenRawDirPreview(dirPath string) (string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.Contains(rel, "..") || strings.ContainsAny(rel, `/\`) {
 		return "", errors.New("仅支持预览数据根目录下的导出副本目录")
 	}
-	if err := viewer.ValidateDataSubdir(a.paths.DataDir, rel); err != nil {
+	if err := viewer.ValidateDataSubdir(dataDir, rel); err != nil {
 		return "", err
 	}
 	_, previewURL, ok := a.viewer.TaskTilesURL(rel)
@@ -732,6 +781,8 @@ func (a *App) OpenRawDirPreview(dirPath string) (string, error) {
 
 // GenerateTaskTerrain runs zero-Docker Quantized-Mesh terrain tiling asynchronously for a task's DTM/DSM rasters.
 func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
+	release := a.beginSharedOp()
+	defer release()
 	rec, ok := a.tasks.Get(taskID)
 	if !ok {
 		return errors.New("任务不存在")
@@ -749,10 +800,11 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	targetDir := taskDir
 	targetLabel := "原版"
 	if activeCrop := strings.TrimSpace(rec.ActiveCropDir); activeCrop != "" {
-		if err := validateActiveCropExportDir(a.paths.DataDir, taskDir, activeCrop); err != nil {
+		dataDir := a.snapshotDataDir()
+		if err := validateActiveCropExportDir(dataDir, taskDir, activeCrop); err != nil {
 			return fmt.Errorf("当前默认裁剪副本不可用（%s），请先恢复原版或重新设为默认: %w", activeCrop, err)
 		}
-		targetDir = filepath.Join(filepath.Clean(a.paths.DataDir), activeCrop)
+		targetDir = filepath.Join(filepath.Clean(dataDir), activeCrop)
 		targetLabel = activeCrop
 		if !isRegularFile(filepath.Join(targetDir, "odm_dem", "dtm.tif")) && !isRegularFile(filepath.Join(targetDir, "odm_dem", "dsm.tif")) {
 			return fmt.Errorf("当前主版本 %s 未导出 DTM/DSM 高程文件，无法重切地形", activeCrop)
@@ -760,8 +812,13 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	}
 
 	a.mu.Lock()
+	if err := a.beginTaskOpLocked(taskID, taskOpTerrain); err != nil {
+		a.mu.Unlock()
+		return err
+	}
 	if _, running := a.terrainCancels[taskID]; running {
 		a.mu.Unlock()
+		a.endTaskOp(taskID, taskOpTerrain)
 		return errors.New("该任务正在生成地形切片")
 	}
 	cfg := a.cfg
@@ -769,6 +826,7 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 	workDir := a.paths.WorkDir
 	engineRoot := engine.DiscoverEngineRoot(cfg.EnginesDir, cfg.ActiveEngine)
 	if engineRoot == "" {
+		delete(a.taskOps, taskID)
 		a.mu.Unlock()
 		return errors.New("未检测到可用的便携引擎目录")
 	}
@@ -785,6 +843,9 @@ func (a *App) GenerateTaskTerrain(taskID string, force bool) error {
 			cancel()
 			a.mu.Lock()
 			delete(a.terrainCancels, taskID)
+			if cur, ok := a.taskOps[taskID]; ok && cur == taskOpTerrain {
+				delete(a.taskOps, taskID)
+			}
 			a.mu.Unlock()
 		}()
 

@@ -23,6 +23,13 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	instanceLock, ok := acquireSingleInstanceLock()
+	if !ok {
+		showAlreadyRunningNotice()
+		return
+	}
+	defer instanceLock.Release()
+
 	notifier := notifications.New()
 	appService := NewApp(assets)
 

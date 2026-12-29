@@ -121,6 +121,13 @@ func (a *App) FetchSplatManifest(manifestURL string) (updater.SplatManifest, err
 
 // StartSplatPackOnlineInstall 异步下载并安装单版本高斯扩展包（支持断点续传与 SHA-256 校验）。
 func (a *App) StartSplatPackOnlineInstall(manifestURL string) error {
+	release := a.beginSharedOp()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	url := strings.TrimSpace(manifestURL)
 	if url == "" {
 		url = updater.DefaultSplatManifestURL
@@ -142,9 +149,11 @@ func (a *App) StartSplatPackOnlineInstall(manifestURL string) error {
 	a.mu.Unlock()
 
 	splatDir := a.splatInstallDir()
-	downloadsDir := filepath.Join(a.paths.WorkDir, "downloads")
+	downloadsDir := filepath.Join(a.snapshotPaths().WorkDir, "downloads")
 
+	handedOff = true
 	go func() {
+		defer release()
 		defer func() {
 			cancel()
 			a.mu.Lock()
@@ -195,6 +204,13 @@ func (a *App) CancelSplatPackInstall() {
 
 // ImportLocalSplatPack 从本地 .zip 离线导入并安装高斯扩展包（适用于无外网服务器）。
 func (a *App) ImportLocalSplatPack(zipPath string) error {
+	release := a.beginSharedOp()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	cleanZip := strings.TrimSpace(zipPath)
 	if cleanZip == "" {
 		return errors.New("请选择高斯扩展包 .zip 文件")
@@ -218,7 +234,9 @@ func (a *App) ImportLocalSplatPack(zipPath string) error {
 	splatDir := a.splatInstallDir()
 	ver := strings.TrimSuffix(filepath.Base(cleanZip), filepath.Ext(cleanZip))
 
+	handedOff = true
 	go func() {
+		defer release()
 		defer func() {
 			cancel()
 			a.mu.Lock()
@@ -316,6 +334,8 @@ func (a *App) maybeAutoStartSplat(rec tasks.TaskRecord) {
 
 // GenerateTaskSplat 异步基于任务已保留的 opensfm 元数据与原始照片生成 3D Tiles 1.1 高斯泼溅瓦片。
 func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
+	release := a.beginSharedOp()
+	defer release()
 	rec, ok := a.tasks.Get(taskID)
 	if !ok {
 		return errors.New("任务不存在")
@@ -340,7 +360,7 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 
 	taskDir := rec.OutputDir
 	if taskDir == "" && rec.NodeUUID != "" {
-		taskDir = filepath.Join(a.paths.DataDir, rec.NodeUUID)
+		taskDir = filepath.Join(a.snapshotDataDir(), rec.NodeUUID)
 	}
 	if taskDir == "" {
 		return errors.New("任务成果目录不存在")
@@ -373,7 +393,12 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 	}
 
 	a.mu.Lock()
+	if err := a.beginTaskOpLocked(taskID, taskOpSplat); err != nil {
+		a.mu.Unlock()
+		return err
+	}
 	if _, running := a.splatCancels[taskID]; running {
+		delete(a.taskOps, taskID)
 		a.mu.Unlock()
 		return errors.New("该任务正在生成高斯泼溅")
 	}
@@ -392,6 +417,9 @@ func (a *App) GenerateTaskSplat(taskID string, opts SplatRunOptions) error {
 			cancel()
 			a.mu.Lock()
 			delete(a.splatCancels, taskID)
+			if cur, ok := a.taskOps[taskID]; ok && cur == taskOpSplat {
+				delete(a.taskOps, taskID)
+			}
 			a.mu.Unlock()
 		}()
 

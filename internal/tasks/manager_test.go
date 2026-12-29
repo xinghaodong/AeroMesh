@@ -4,6 +4,7 @@
 package tasks
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -260,5 +261,79 @@ func TestSetActiveCropDirPersists(t *testing.T) {
 	cleared, err := mgr2.SetActiveCropDir("job-crop-active", "")
 	if err != nil || cleared.ActiveCropDir != "" {
 		t.Fatalf("expected empty ActiveCropDir after clear, got %q err=%v", cleared.ActiveCropDir, err)
+	}
+}
+
+func TestRemoveRejectsTaskExitingAndReloadRequiresIdle(t *testing.T) {
+	workDir := t.TempDir()
+	mgr := NewManager(workDir, &spySink{})
+
+	// 1. Canceled 但进程仍在退出（cancels 仍存在）时必须拒绝删除，目录保持完好
+	taskID := "exiting-task"
+	dataDir := filepath.Join(workDir, "data")
+	outDir := filepath.Join(dataDir, "uuid-exiting")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(outDir, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks[taskID] = &TaskRecord{ID: taskID, NodeUUID: "uuid-exiting", Status: StateCanceled}
+	mgr.cancels[taskID] = func() {}
+	mgr.mu.Unlock()
+
+	if err := mgr.Remove(taskID, nil, true); err == nil {
+		t.Fatal("expected Remove rejected while task process is exiting")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("output dir must be preserved while process exiting: %v", err)
+	}
+
+	// 进程退出（cancels 清理）后允许删除
+	mgr.mu.Lock()
+	delete(mgr.cancels, taskID)
+	mgr.mu.Unlock()
+	if err := mgr.Remove(taskID, nil, true); err != nil {
+		t.Fatalf("expected Remove succeed after process exited: %v", err)
+	}
+	if _, err := os.Stat(outDir); !os.IsNotExist(err) {
+		t.Fatalf("expected output dir deleted, stat err=%v", err)
+	}
+
+	// 2. Reload 在仍有运行/退出中任务时必须拒绝
+	mgr.mu.Lock()
+	mgr.directRunning = 1
+	mgr.mu.Unlock()
+	newWork := filepath.Join(t.TempDir(), "work2")
+	if err := mgr.Reload(newWork); err == nil {
+		t.Fatal("expected Reload rejected while directRunning > 0")
+	}
+
+	mgr.mu.Lock()
+	mgr.directRunning = 0
+	mgr.cancels["stale"] = func() {}
+	mgr.mu.Unlock()
+	if err := mgr.Reload(newWork); err == nil {
+		t.Fatal("expected Reload rejected while cancels non-empty")
+	}
+
+	// 空闲后 Reload 成功，并清理遗留队列 / 日志缓存 / cancel 表
+	mgr.mu.Lock()
+	mgr.cancels = make(map[string]context.CancelFunc)
+	mgr.directQueue = []directJob{{taskID: "stale-queued"}}
+	mgr.logPending["stale"] = []string{"line"}
+	mgr.mu.Unlock()
+	if err := mgr.Reload(newWork); err != nil {
+		t.Fatalf("expected idle Reload succeed: %v", err)
+	}
+	mgr.mu.RLock()
+	queueLen := len(mgr.directQueue)
+	pendingLen := len(mgr.logPending)
+	cancelLen := len(mgr.cancels)
+	mgr.mu.RUnlock()
+	if queueLen != 0 || pendingLen != 0 || cancelLen != 0 {
+		t.Fatalf("expected Reload clear transient state, got queue=%d pending=%d cancels=%d", queueLen, pendingLen, cancelLen)
 	}
 }

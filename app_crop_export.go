@@ -100,7 +100,7 @@ func (a *App) resolveTaskDir(taskID string) (tasks.TaskRecord, string, error) {
 	}
 	tdir := rec.OutputDir
 	if tdir == "" && rec.NodeUUID != "" {
-		tdir = filepath.Join(a.paths.DataDir, rec.NodeUUID)
+		tdir = filepath.Join(a.snapshotDataDir(), rec.NodeUUID)
 	}
 	if strings.TrimSpace(tdir) == "" {
 		return rec, "", errors.New("任务成果目录不存在")
@@ -139,11 +139,12 @@ func (a *App) PreviewTaskCropExport(taskID, outName string) (CropExportPlan, err
 	hasSourcePLY := isRegularFile(sourcePLY)
 	sourceMeshOBJ := meshcrop.FindSourceMeshOBJ(taskDir)
 	hasSourceMesh := sourceMeshOBJ != ""
-	meshTools := meshcrop.FindEngineTools(a.paths.EnginesDir)
+	pathsSnap := a.snapshotPaths()
+	meshTools := meshcrop.FindEngineTools(pathsSnap.EnginesDir)
 	hasObj2Tiles := meshTools.PythonExe != "" && meshTools.Obj2TilesExe != ""
 	sourceLAZ := pccrop.FindSourceLAZ(taskDir)
 	hasSourceLAZ := sourceLAZ != ""
-	pcTools := pccrop.FindEngineTools(a.paths.EnginesDir)
+	pcTools := pccrop.FindEngineTools(pathsSnap.EnginesDir)
 	hasPCTools := pcTools.PythonExe != "" && pcTools.PDALExe != "" && pcTools.EntwineExe != ""
 	gdalWarp := a.findGdalWarpExe()
 	gdalRasterize := a.findGdalRasterizeExe()
@@ -369,6 +370,8 @@ func (a *App) CancelTaskCropExport(taskID string) {
 // ExportTaskCropped 在独立同级目录生成真裁剪副本（原子写，原任务目录只读不改，失败/取消不留半成品）。
 // selectedKeys 指定要导出的产物 key 列表（如 ["mesh","dom"]）；为空时返回错误防止误跑全包。
 func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (CropExportResult, error) {
+	release := a.beginSharedOp()
+	defer release()
 	t0 := time.Now()
 	plan, err := a.PreviewTaskCropExport(taskID, outName)
 	if err != nil {
@@ -425,8 +428,13 @@ func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (
 	if a.cropExportCancels == nil {
 		a.cropExportCancels = make(map[string]context.CancelFunc)
 	}
+	if err := a.beginTaskOpLocked(taskID, taskOpCropExport); err != nil {
+		a.mu.Unlock()
+		return CropExportResult{}, err
+	}
 	if _, running := a.cropExportCancels[taskID]; running {
 		a.mu.Unlock()
+		a.endTaskOp(taskID, taskOpCropExport)
 		return CropExportResult{}, errors.New("该任务正在导出真裁剪副本")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -436,6 +444,9 @@ func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (
 		cancel()
 		a.mu.Lock()
 		delete(a.cropExportCancels, taskID)
+		if cur, ok := a.taskOps[taskID]; ok && cur == taskOpCropExport {
+			delete(a.taskOps, taskID)
+		}
 		a.mu.Unlock()
 	}()
 
@@ -597,8 +608,8 @@ func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (
 				ClipJSON:   clipPath,
 				OutDir:     outMeshDir,
 				StageDir:   stageDir,
-				WorkDir:    a.paths.WorkDir,
-				EnginesDir: a.paths.EnginesDir,
+				WorkDir:    workDir,
+				EnginesDir: enginesDir,
 				OnLog: func(line string) {
 					a.tasks.AppendTaskLog(taskID, "[MESH] "+line)
 				},
@@ -628,8 +639,8 @@ func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (
 				TaskDir:    taskDir,
 				ClipJSON:   clipPath,
 				StageDir:   stageDir,
-				WorkDir:    a.paths.WorkDir,
-				EnginesDir: a.paths.EnginesDir,
+				WorkDir:    workDir,
+				EnginesDir: enginesDir,
 				BuildEPT:   hasEPT,
 				BuildTiles: hasPCTiles,
 				OnLog: func(line string) {

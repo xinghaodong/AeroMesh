@@ -54,6 +54,13 @@ func (a *App) FetchEngineManifest(manifestURL string) (updater.EngineManifest, e
 
 // StartEngineOnlineInstall downloads an engine archive with Range resume, checks SHA-256, unpacks, probes, and activates it.
 func (a *App) StartEngineOnlineInstall(manifestURL string) error {
+	release := a.beginSharedOp()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	manifest, err := updater.FetchEngineManifest(context.Background(), manifestURL)
 	if err != nil {
 		return fmt.Errorf("读取引擎清单失败: %w", err)
@@ -75,7 +82,9 @@ func (a *App) StartEngineOnlineInstall(manifestURL string) error {
 	a.installCancel = cancel
 	a.mu.Unlock()
 
+	handedOff = true
 	go func() {
+		defer release()
 		defer func() {
 			cancel()
 			a.mu.Lock()
@@ -140,6 +149,8 @@ func (a *App) CancelEngineInstall() {
 
 // ImportLocalEngineZip installs an offline .zip engine bundle, verifying adjacent manifest SHA-256 when available.
 func (a *App) ImportLocalEngineZip(zipPath string) (updater.InstallResult, error) {
+	release := a.beginSharedOp()
+	defer release()
 	cleanZip := filepath.Clean(strings.TrimSpace(zipPath))
 	if cleanZip == "" || !filepath.IsAbs(cleanZip) {
 		return updater.InstallResult{}, errors.New("请选择有效的本地引擎 .zip 文件")
@@ -180,6 +191,8 @@ func (a *App) ImportLocalEngineZip(zipPath string) (updater.InstallResult, error
 
 // SwitchEngineVersion switches active.json to another installed version and refreshes the direct engine state.
 func (a *App) SwitchEngineVersion(version string) (AppOverview, error) {
+	release := a.beginSharedOp()
+	defer release()
 	if a.hasActiveModelingTasks() {
 		return a.GetOverview(), errors.New("当前有建模任务正在运行，请等待完成后再切换版本")
 	}
@@ -198,6 +211,8 @@ func (a *App) SwitchEngineVersion(version string) (AppOverview, error) {
 
 // DeleteEngineVersion removes an inactive installed engine version to reclaim disk space.
 func (a *App) DeleteEngineVersion(version string) ([]engine.InstalledVersion, error) {
+	release := a.beginSharedOp()
+	defer release()
 	a.mu.Lock()
 	enginesDir := a.cfg.EnginesDir
 	a.mu.Unlock()
@@ -232,6 +247,13 @@ func (a *App) CheckAppUpdate(manifestURL string) updater.AppUpdateCheck {
 // StartAppSelfUpdate downloads, verifies (SHA-256), stages the update via Wails v3
 // built-in app.Updater, and restarts the app using helper-mode atomic swap.
 func (a *App) StartAppSelfUpdate(manifestURL string) error {
+	release := a.beginSharedOp()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	taskCount, terrainCount, installing := a.activeWorkSummary()
 	if taskCount > 0 || terrainCount > 0 || installing {
 		return errors.New("当前仍有运行中的任务或引擎安装，请等待完成后再更新客户端")
@@ -256,7 +278,9 @@ func (a *App) StartAppSelfUpdate(manifestURL string) error {
 
 	provider.SetManifestURL(manifestURL)
 
+	handedOff = true
 	go func() {
+		defer release()
 		defer a.clearAppUpdateCancel()
 		defer cancel()
 

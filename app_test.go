@@ -2,7 +2,9 @@ package main
 
 import (
 	"aeromesh/internal/config"
+	"aeromesh/internal/engine"
 	"aeromesh/internal/tasks"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -220,5 +222,96 @@ func TestInstallVCRedistRestrictsPathToEngineRedist(t *testing.T) {
 
 	if err := a.InstallVCRedist(filepath.Join(enginesDir, "..", "engines", "v3.8.7", "redist", "vc_redist.x64.exe")); err == nil {
 		t.Fatal("expected missing vc_redist file rejected")
+	}
+}
+
+func newTaskOpsTestApp(t *testing.T) *App {
+	t.Helper()
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	engines := filepath.Join(root, "engines")
+	cfgDir := filepath.Join(root, "cfg")
+	a := &App{
+		cfg:               config.AppConfig{EnginesDir: engines, WorkDir: work},
+		paths:             config.BuildPaths(root, cfgDir, engines, work),
+		backend:           engine.NewDirectODXBackend(),
+		terrainCancels:    make(map[string]context.CancelFunc),
+		splatCancels:      make(map[string]context.CancelFunc),
+		cropExportCancels: make(map[string]context.CancelFunc),
+		taskOps:           make(map[string]string),
+		removingTasks:     make(map[string]bool),
+	}
+	a.tasks = tasks.NewManager(work, nil)
+	return a
+}
+
+func TestTaskOpsBlockRemoveAndTrackWork(t *testing.T) {
+	a := newTaskOpsTestApp(t)
+	if reason := a.blockingWorkReason(); reason != "" {
+		t.Fatalf("expected idle app, got %q", reason)
+	}
+
+	// 登记地形切片后：删除必须被拒，且视为有后台工作
+	a.mu.Lock()
+	if err := a.beginTaskOpLocked("t1", taskOpTerrain); err != nil {
+		a.mu.Unlock()
+		t.Fatal(err)
+	}
+	a.mu.Unlock()
+
+	if err := a.RemoveTask("t1", false); err == nil || !strings.Contains(err.Error(), taskOpTerrain) {
+		t.Fatalf("expected RemoveTask blocked by terrain op, got %v", err)
+	}
+	if reason := a.blockingWorkReason(); reason == "" {
+		t.Fatal("expected blockingWorkReason non-empty while task op running")
+	}
+
+	a.endTaskOp("t1", taskOpTerrain)
+	if err := a.RemoveTask("t1", false); err != nil {
+		t.Fatalf("expected RemoveTask no-op for unknown task after op finished, got %v", err)
+	}
+
+	// 直接通过 terrainCancels 登记的遗留状态同样阻止删除
+	a.mu.Lock()
+	a.terrainCancels["t2"] = func() {}
+	a.mu.Unlock()
+	if err := a.RemoveTask("t2", false); err == nil {
+		t.Fatal("expected RemoveTask blocked by terrainCancels entry")
+	}
+	a.mu.Lock()
+	delete(a.terrainCancels, "t2")
+	a.mu.Unlock()
+
+	// 正在删除标记阻止新任务操作启动
+	a.mu.Lock()
+	if err := a.beginTaskOpLocked("t3", taskOpSplat); err != nil {
+		a.mu.Unlock()
+		t.Fatal(err)
+	}
+	err := a.beginTaskOpLocked("t3", taskOpCropExport)
+	a.mu.Unlock()
+	if err == nil {
+		t.Fatal("expected second task op on same task rejected")
+	}
+	a.endTaskOp("t3", taskOpSplat)
+}
+
+func TestSaveSettingsRejectedWhileTaskOpsRunning(t *testing.T) {
+	a := newTaskOpsTestApp(t)
+	a.mu.Lock()
+	a.taskOps["busy-task"] = taskOpCropExport
+	a.mu.Unlock()
+
+	newEngines := filepath.Join(t.TempDir(), "engines-new")
+	newWork := filepath.Join(t.TempDir(), "work-new")
+	if _, err := a.SaveSettings(newEngines, newWork, 0, 0, true, false); err == nil || !strings.Contains(err.Error(), "裁剪导出") {
+		t.Fatalf("expected SaveSettings rejected while crop export running, got %v", err)
+	}
+	// 路径不应被切换
+	a.mu.Lock()
+	gotWork := a.paths.WorkDir
+	a.mu.Unlock()
+	if gotWork == newWork {
+		t.Fatal("paths must stay unchanged when SaveSettings rejected")
 	}
 }

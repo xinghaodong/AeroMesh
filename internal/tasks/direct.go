@@ -78,7 +78,10 @@ func (m *Manager) EnqueueDirect(
 
 	id := newShortID()
 	nodeUUID := newUUIDv4()
-	taskDir := filepath.Join(m.dataDir, nodeUUID)
+	m.mu.RLock()
+	dataDir := m.dataDir
+	m.mu.RUnlock()
+	taskDir := filepath.Join(dataDir, nodeUUID)
 	rec := TaskRecord{
 		ID:             id,
 		NodeUUID:       nodeUUID,
@@ -166,7 +169,8 @@ func (m *Manager) executeDirectJob(job directJob) {
 	m.cancels[job.taskID] = cancel
 	rec.Status = StateUploading
 	_ = m.saveLocked()
-	taskDir := filepath.Join(m.dataDir, job.nodeUUID)
+	dataDir := m.dataDir
+	taskDir := filepath.Join(dataDir, job.nodeUUID)
 	m.mu.Unlock()
 	m.notifyChange()
 
@@ -331,7 +335,7 @@ func (m *Manager) executeDirectJob(job directJob) {
 		}
 	}()
 
-	runErr := job.runner.RunTask(ctx, job.nodeUUID, m.dataDir, job.options, job.ktx2Threads, writeLog, onProgress)
+	runErr := job.runner.RunTask(ctx, job.nodeUUID, dataDir, job.options, job.ktx2Threads, writeLog, onProgress)
 	close(probeDone)
 	if runErr != nil {
 		m.finishDirectFailure(job.taskID, runErr)
