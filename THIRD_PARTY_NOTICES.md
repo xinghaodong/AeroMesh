@@ -133,7 +133,7 @@ SOFTWARE.
 
 ## 4. 桌面客户端前端与框架主要依赖
 
-### CesiumJS (`cesium` ^1.127.0)
+### CesiumJS (`cesium` ^1.148.1)
 - **用途**：本地离线三维场景、3D Tiles 倾斜模型、正射 DOM 与 Quantized-Mesh 地形渲染引擎
 - **上游地址**：https://github.com/CesiumGS/cesium
 - **许可证**：Apache License 2.0（Copyright CesiumGS, Inc.）

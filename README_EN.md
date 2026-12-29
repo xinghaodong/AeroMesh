@@ -12,7 +12,7 @@
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Pinia](https://img.shields.io/badge/Pinia-3.x-FFD859?logo=pinia&logoColor=black)](https://pinia.vuejs.org/)
 [![Naive UI](https://img.shields.io/badge/Naive%20UI-2.x-18A058)](https://www.naiveui.com/)
-[![CesiumJS](https://img.shields.io/badge/CesiumJS-1.127-6CADDF?logo=cesium&logoColor=white)](https://cesium.com/platform/cesiumjs/)
+[![CesiumJS](https://img.shields.io/badge/CesiumJS-1.148-6CADDF?logo=cesium&logoColor=white)](https://cesium.com/platform/cesiumjs/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D4)](README_EN.md)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 
@@ -20,33 +20,39 @@
 
 **AeroMesh** targets **air-gapped intranet and local workstation** photogrammetry workflows (**Windows x64 available now; Linux / Docker planned**).
 
-It decouples the desktop shell from the photogrammetry engine runtime (**ODX + Obj2Tiles + PoissonRecon**, running ODX directly without NodeODX), providing hardware-aware queueing, offline terrain tiling, local Cesium 3D preview, and background system tray support.
+It decouples the desktop shell from the photogrammetry engine runtime (**ODX + Obj2Tiles + PoissonRecon**, running ODX directly without NodeODX), providing hardware-aware queueing, offline terrain tiling, local Cesium 3D preview, true cropped export copies, and background system tray support.
 
 ---
 
 ## Key Features
 
-- **Decoupled Engine & Offline Deployment**
-  - Separated directories for the app binary, config, engine runtimes, and task data so upgrades never overwrite project outputs.
-  - Supports online engine downloads via manifest or local `.zip` offline import, with multi-version switching and automatic rollback.
-- **Hardware-Aware Queue & Scheduling**
-  - Detects CPU cores and RAM automatically to balance parallel queue slots and thread limits.
-  - Persists the task queue with sequential photo uploads, prevents OS sleep during overnight runs, and provides searchable live logs.
-  - Auto-discovers `3D Tiles (KTX2)`, `DSM`, `DTM`, `Orthophoto DOM`, and terrain tiles; cleans up child processes on exit.
-- **Native Desktop Experience**
-  - Minimizes to the system tray for long background jobs and sends native Windows notifications on task completion or failure.
-- **Offline 3D Viewer & Terrain Tiling**
-  - Loopback-only local preview server (session-token scoped) serving offline CesiumJS, 3D Tiles meshes, and point clouds.
-  - Zero-Docker Quantized-Mesh `DTM / DSM` terrain tiling using the engine's bundled Python environment (`rasterio + pymartini + quantized-mesh-encoder`), with orthophoto DOM draping in the viewer.
+- **Drone Photogrammetry**
+  - Import aerial photos to start reconstruction, with fast / standard / fine presets, large-scene splitting, optional boundary limits, OpenSfM-only mode, and advanced engine options.
+  - Estimates duration, memory, and disk usage automatically; tunes concurrency and thread limits to the local CPU / RAM / GPU and suggests splitting when RAM is tight.
+- **Task Management**
+  - Queue multiple jobs and keep them running in the system tray after closing the window; receive system notifications on completion or failure; view live logs with keyword filtering.
+  - Detects 3D Tiles, orthophoto, DSM / DTM, terrain tiles, point clouds, and Gaussian splats automatically, with one-click preview or folder opening.
+- **3D Viewer & Cropping**
+  - Built-in offline 3D viewer for meshes, point clouds, Gaussian splats, orthophoto, and terrain.
+  - Draw crop areas and export a separate cropped copy without touching the original task folder; supports meshes, point clouds, splats, orthophoto, and elevation data, with history of cropped versions.
+- **Gaussian Splatting**
+  - Generate splat 3D tiles from OpenSfM results, optionally chained automatically after an OpenSfM-only task; install or update the splat extension pack online or from a local archive.
+- **Offline & Intranet Deployment**
+  - The engine is decoupled from the desktop app, with online manifest updates or offline archive import and multi-version switching; an air-gapped build is available.
+  - Terrain tiling and 3D preview work offline without Docker or internet access.
+- **Desktop Experience**
+  - System tray, native notifications, and single-instance running; updates and installations verify file integrity, and insecure `http://` manifest addresses require confirmation.
 
 ### Roadmap
 
-- [x] **Stage 1**: Portable engine hosting, hardware scheduler, task queue, and offline Cesium 3D Tiles preview
-- [x] **Stage 2**: Engine manifest, online download, offline `.zip` import, version rollback, and trimmed packaging script
-- [x] **Stage 3**: Zero-Docker offline Quantized-Mesh terrain tiling (`internal/terrain`) and orthophoto DOM draping
-- [x] **UX & Platform**: Wails v3 migration, native notifications, system tray, bundled open-source fonts, and wide-screen detail layout polish
-- [x] **Stage 4**: Advanced ODX reconstruction parameter drawer, split/merge, and resource estimator
-- [ ] **Stage 5**: Linux / Docker engine packaging & CI/CD automated multi-platform release builds
+- [x] **Stage 1**: Portable engine hosting, hardware scheduling, task queue, and offline 3D preview
+- [x] **Stage 2**: Online engine download, offline import, version rollback, and trimmed packaging
+- [x] **Stage 3**: Offline terrain tiling and orthophoto overlay
+- [x] **UX & Platform**: System tray, native notifications, and UI polish
+- [x] **Stage 4**: Advanced modeling options, large-scene splitting, resource estimation, and boundary import
+- [x] **Extended Capabilities**: 3D clipping, true cropped export copies, Gaussian splatting, and extension-pack management
+- [x] **Security Hardening**: Update verification, single-instance running, and task concurrency protection
+- [ ] **Stage 5**: Linux / Docker engine support and automated multi-platform release builds
 
 ---
 
@@ -55,7 +61,11 @@ It decouples the desktop shell from the photogrammetry engine runtime (**ODX + O
 ```text
 aeromesh/
 ├── main.go                     # Wails v3 entry point, system tray & //go:embed assets
+├── singleinstance_*.go         # Single-instance lock (Windows named mutex / non-Windows flock)
 ├── app.go                      # Backend bridge controller (engine, queue, preview, terrain)
+├── app_ops.go                  # App-wide operation gate & per-task sub-operation registry
+├── app_crop_export.go          # True cropped export orchestration (crop_gdal / crop_geometry / crop_history / crop_splat)
+├── app_splat.go                # Gaussian splatting pipeline, extension-pack install & status
 ├── app_updater.go              # Engine manager & update check bindings
 ├── openfolder_*.go             # Cross-platform file explorer launcher (//go:build)
 ├── go.mod / go.sum             # Go module manifest
@@ -63,11 +73,16 @@ aeromesh/
 ├── engine-patches/             # Git-tracked ODX Python patches & Obj2Tiles diff patch
 ├── scripts/
 │   ├── package_app.ps1         # Desktop app packager & app-manifest.json generator
-│   └── package_engine.ps1      # Patch sync, self-check, engine archive & manifest generator
+│   ├── package_engine.ps1      # Patch sync, self-check, engine archive & manifest generator
+│   └── package_splat_pack.ps1  # Splat extension pack (Brush + gotiler) packager & splat-manifest.json
+├── docs/                       # Design docs & hardening plan (GCP, splat experiment, security-hardening)
 ├── internal/                   # Core Go packages
 │   ├── config/                 # Directory layout, config.json persistence, hardware planner
 │   ├── engine/                 # Engine lifecycle, environment relocation, process supervision
-│   ├── estimator/              # Duration, process RAM peak & disk footprint estimator
+│   ├── estimator/              # Duration, peak RAM (incl. system commit limit) & disk footprint estimator
+│   ├── meshcrop/               # Mesh true cropping (source OBJ triangle clipping + Obj2Tiles re-tiling)
+│   ├── pccrop/                 # Point-cloud true cropping (LAZ filtering + PDAL/Entwine rebuild)
+│   ├── splat/                  # Gaussian splatting pipeline (OpenSfM→COLMAP, Brush, gotiler, outlier filter)
 │   ├── nodeodx/                # ODX option schema & legacy client compatibility layer
 │   ├── tasks/                  # Task queue persistence, direct ODX runner, log throttling, cleanup & scanner
 │   ├── updater/                # Manifest parser, downloader, checksum verification & installer

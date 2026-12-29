@@ -12,7 +12,7 @@
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Pinia](https://img.shields.io/badge/Pinia-3.x-FFD859?logo=pinia&logoColor=black)](https://pinia.vuejs.org/)
 [![Naive UI](https://img.shields.io/badge/Naive%20UI-2.x-18A058)](https://www.naiveui.com/)
-[![CesiumJS](https://img.shields.io/badge/CesiumJS-1.127-6CADDF?logo=cesium&logoColor=white)](https://cesium.com/platform/cesiumjs/)
+[![CesiumJS](https://img.shields.io/badge/CesiumJS-1.148-6CADDF?logo=cesium&logoColor=white)](https://cesium.com/platform/cesiumjs/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D4)](README.md)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 
@@ -20,33 +20,39 @@
 
 **AeroMesh** 面向**纯内网及本地工作站**测绘场景（**Windows x64 现行可用，Linux / Docker 规划中**）。
 
-主程序与建模引擎（**ODX + Obj2Tiles + PoissonRecon**，直连 ODX 无需 NodeODX）解耦分发，开箱提供多任务队列、硬件算力自适应调度、离线地形切片、本地 Cesium 三维预览与后台托盘驻留能力。
+主程序与建模引擎（**ODX + Obj2Tiles + PoissonRecon**，直连 ODX 无需 NodeODX）解耦分发，开箱提供多任务队列、硬件算力自适应调度、离线地形切片、本地 Cesium 三维预览、真裁剪导出副本与后台托盘驻留能力。
 
 ---
 
-## 核心特性
+## 主要功能
 
-- **引擎解耦与离线部署**
-  - 主程序、配置、引擎与任务数据四目录分离，升级互不覆盖。
-  - 支持从清单地址在线拉取引擎或通过本地 `.zip` 离线导入，内置多版本切换与异常自动回滚。
-- **算力调度与多任务队列**
-  - 自动探测 CPU 核心数与内存，规划并发槽位与线程上限。
-  - 持久化管理任务队列，顺序上传照片避免磁盘拥塞；运行期间自动防休眠，支持实时日志查看与关键字筛选。
-  - 自动识别 `3D Tiles (KTX2)`、`DSM`、`DTM`、`正射 DOM` 与离线地形切片等成果；退出时完整回收引擎子进程。
-- **桌面原生体验**
-  - 支持关闭窗口最小化到系统托盘后台运行，任务完成或失败时发送 Windows 原生通知，点击直达对应任务。
-- **离线三维预览与地形切片**
-  - 内置回环地址本地预览服务（会话 Token 鉴权），离线加载 CesiumJS 与本地倾斜模型、点云。
-  - 无需 Docker，基于引擎自带 Python 环境（`rasterio + pymartini + quantized-mesh-encoder`）离线生成 Quantized-Mesh `DTM / DSM` 地形切片，并支持在预览页叠加正射 DOM 影像。
+- **航拍三维重建**
+  - 导入航拍照片即可开始重建，内置极速 / 标准 / 精细等方案，支持大场景分块、导入建模范围、仅跑空三及高级引擎参数。
+  - 自动估算耗时、内存和硬盘占用；根据本机 CPU / 内存 / 显卡自动分配并发，内存吃紧时会提示开启分块。
+- **任务管理**
+  - 多任务排队运行，关闭窗口后可在系统托盘继续执行；任务完成或失败发送系统通知；支持实时日志与关键字筛选。
+  - 自动识别 3D Tiles、正射影像、DSM / DTM、地形切片、点云和高斯泼溅成果，一键预览或打开目录。
+- **三维查看与裁剪**
+  - 内置离线三维查看器，可查看倾斜模型、点云、高斯泼溅、正射影像与地形。
+  - 支持画框裁剪并导出裁剪后的独立副本（原任务目录保持不变），可裁剪倾斜模型、点云、高斯泼溅以及正射 / 高程数据；支持管理历史裁剪版本。
+- **高斯泼溅**
+  - 基于空三结果生成高斯泼溅三维瓦片，可在「仅跑空三」完成后自动衔接；支持在线下载或离线导入高斯扩展包。
+- **离线与内网部署**
+  - 建模引擎与主程序分离，支持清单在线更新或本地压缩包离线导入、多版本切换；可打包无外网的离线版本。
+  - 离线地形切片和三维预览无需 Docker，也无需连接外网。
+- **桌面体验**
+  - 支持关闭到系统托盘、系统通知和单实例运行；更新与安装会校验文件完整性，使用内网 `http://` 清单地址时会提醒确认。
 
 ### 开发路线图
 
-- [x] **阶段 1**：便携引擎托管、算力调度、多任务队列与离线 Cesium 3D Tiles 预览
-- [x] **阶段 2**：引擎清单、在线下载、离线 `.zip` 导入、版本回滚与精简打包脚本
-- [x] **阶段 3**：零 Docker 离线 Quantized-Mesh 地形切片（`internal/terrain`）与正射 DOM 预览
-- [x] **体验升级**：迁移 Wails v3、原生系统通知、系统托盘驻留、内嵌开源字体与宽屏详情页精修
-- [x] **阶段 4**：高级 ODX 建模参数抽屉、大场景分块与资源预估
-- [ ] **阶段 5**：Linux / Docker 引擎适配与 CI/CD 多平台自动化构建发布
+- [x] **阶段 1**：便携引擎托管、算力调度、多任务队列与离线三维预览
+- [x] **阶段 2**：引擎在线下载、离线导入、版本回滚与精简打包
+- [x] **阶段 3**：离线地形切片与正射影像叠加
+- [x] **体验升级**：系统托盘、原生通知、界面与交互优化
+- [x] **阶段 4**：高级建模参数、大场景分块、资源预估与建模范围导入
+- [x] **扩展能力**：三维裁剪、真裁剪导出副本、高斯泼溅与扩展包管理
+- [x] **安全加固**：更新校验、单实例运行与任务并发保护
+- [ ] **阶段 5**：Linux / Docker 引擎适配与多平台自动构建发布
 
 ---
 
@@ -55,7 +61,11 @@
 ```text
 aeromesh/
 ├── main.go                     # Wails v3 入口、系统托盘与 //go:embed 前端资源
+├── singleinstance_*.go         # 单实例互斥锁（Windows 命名互斥体 / 非 Windows flock）
 ├── app.go                      # 前后端桥接控制器（引擎、队列、预览、地形切片）
+├── app_ops.go                  # 应用级操作门与任务子操作登记表
+├── app_crop_export.go          # 真裁剪导出副本编排（含 crop_gdal / crop_geometry / crop_history / crop_splat）
+├── app_splat.go                # 高斯泼溅生成、扩展包安装与状态管理
 ├── app_updater.go              # 引擎管理与客户端自检绑定方法
 ├── openfolder_*.go             # 跨平台打开本地目录（//go:build 条件编译）
 ├── go.mod / go.sum             # Go 模块依赖声明
@@ -63,11 +73,16 @@ aeromesh/
 ├── engine-patches/             # 受 Git 管理的 ODX Python 补丁与 Obj2Tiles 差异补丁
 ├── scripts/
 │   ├── package_app.ps1         # 客户端打包与 app-manifest.json 生成脚本
-│   └── package_engine.ps1      # 自动合入补丁、自检、打包引擎与生成 engine-manifest.json
+│   ├── package_engine.ps1      # 自动合入补丁、自检、打包引擎与生成 engine-manifest.json
+│   └── package_splat_pack.ps1  # 高斯扩展包（Brush + gotiler）打包与 splat-manifest.json 生成
+├── docs/                       # 设计文档与安全加固计划（GCP 方案、高斯实验、security-hardening）
 ├── internal/                   # Go 业务核心包
 │   ├── config/                 # 目录布局、config.json 持久化与硬件算力规划
 │   ├── engine/                 # 引擎生命周期、环境重定位与进程树托管
-│   ├── estimator/              # 耗时、进程峰值内存与磁盘空间预估器
+│   ├── estimator/              # 耗时、进程峰值内存（含系统提交上限）与磁盘空间预估器
+│   ├── meshcrop/               # 倾斜模型真裁剪（源 OBJ 三角面裁剪 + Obj2Tiles 重切）
+│   ├── pccrop/                 # 点云真裁剪（LAZ 逐点过滤 + PDAL/Entwine 重建）
+│   ├── splat/                  # 高斯泼溅链路（OpenSfM→COLMAP、Brush、gotiler、飞点过滤）
 │   ├── nodeodx/                # ODX 参数选项类型与旧接口兼容层
 │   ├── tasks/                  # 任务队列持久化、直连 ODX 执行、日志节流、清理与成果扫描
 │   ├── updater/                # 清单解析、下载校验与离线解压安装
