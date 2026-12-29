@@ -22,6 +22,10 @@ func TestCleanupIntermediateArtifacts(t *testing.T) {
 		"options.json",
 		"boundary.geojson",
 		"clip.json",
+		// 不在中间产物黑名单内的未知/用户文件必须保留
+		"user-notes.txt",
+		filepath.Join("future_engine_output", "result.bin"),
+		filepath.Join("custom_scripts", "check.py"),
 	}
 	for _, rel := range mustKeep {
 		p := filepath.Join(dir, rel)

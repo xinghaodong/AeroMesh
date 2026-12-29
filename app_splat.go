@@ -616,12 +616,19 @@ func stageSplatImages(ctx context.Context, rec splat.Reconstruction, photoDir, i
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		src, ok := index[strings.ToLower(filepath.Base(shotName))]
+		base := filepath.Base(filepath.FromSlash(shotName))
+		if base == "" || base == "." || base == ".." || strings.ContainsAny(base, ":/\\") {
+			return fmt.Errorf("reconstruction.json 中存在非法影像文件名: %q", shotName)
+		}
+		src, ok := index[strings.ToLower(base)]
 		if !ok {
 			missing = append(missing, shotName)
 			continue
 		}
-		dst := filepath.Join(imagesDir, filepath.FromSlash(shotName))
+		dst := filepath.Join(imagesDir, base)
+		if _, serr := os.Stat(dst); serr == nil {
+			return fmt.Errorf("目标照片文件已存在，拒绝覆盖: %s", base)
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}

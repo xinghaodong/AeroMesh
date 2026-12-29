@@ -470,20 +470,24 @@ func (a *App) ExportTaskCropped(taskID, outName string, selectedKeys []string) (
 	}
 	var keepCutlinePath string
 	if len(keeps) > 0 {
-		if gj, gerr := buildMultiPolygonGeoJSON(keeps); gerr == nil {
-			keepCutlinePath = filepath.Join(stageDir, "boundary.geojson")
-			if werr := os.WriteFile(keepCutlinePath, []byte(gj), 0o644); werr != nil {
-				return CropExportResult{}, fmt.Errorf("写入 boundary.geojson 失败: %w", werr)
-			}
+		gj, gerr := buildMultiPolygonGeoJSON(keeps)
+		if gerr != nil {
+			return CropExportResult{}, fmt.Errorf("生成保留框 boundary.geojson 失败: %w", gerr)
+		}
+		keepCutlinePath = filepath.Join(stageDir, "boundary.geojson")
+		if werr := os.WriteFile(keepCutlinePath, []byte(gj), 0o644); werr != nil {
+			return CropExportResult{}, fmt.Errorf("写入 boundary.geojson 失败: %w", werr)
 		}
 	}
 	var cutsGeoJSONPath string
 	if len(cuts) > 0 {
-		if gj, gerr := buildMultiPolygonGeoJSON(cuts); gerr == nil {
-			cutsGeoJSONPath = filepath.Join(stageDir, ".cuts_tmp.geojson")
-			if werr := os.WriteFile(cutsGeoJSONPath, []byte(gj), 0o644); werr != nil {
-				return CropExportResult{}, fmt.Errorf("写入临时挖洞文件失败: %w", werr)
-			}
+		gj, gerr := buildMultiPolygonGeoJSON(cuts)
+		if gerr != nil {
+			return CropExportResult{}, fmt.Errorf("生成挖洞框几何文件失败: %w", gerr)
+		}
+		cutsGeoJSONPath = filepath.Join(stageDir, ".cuts_tmp.geojson")
+		if werr := os.WriteFile(cutsGeoJSONPath, []byte(gj), 0o644); werr != nil {
+			return CropExportResult{}, fmt.Errorf("写入临时挖洞文件失败: %w", werr)
 		}
 	}
 

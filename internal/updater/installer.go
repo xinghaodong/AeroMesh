@@ -283,25 +283,30 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 		}
 	}
 
-	if err := os.Rename(stagingDir, finalDir); err != nil {
+	rollback := func() {
+		engine.DetachWorkspaceJunctions(filepath.Join(finalDir, "nodeodx"))
+		_ = os.RemoveAll(finalDir)
 		if backupDir != "" {
 			_ = os.Rename(backupDir, finalDir)
 		}
-		return InstallResult{}, fmt.Errorf("写入版本目录失败: %w", err)
 	}
-	if backupDir != "" {
-		_ = os.RemoveAll(backupDir)
+
+	if err := os.Rename(stagingDir, finalDir); err != nil {
+		rollback()
+		return InstallResult{}, fmt.Errorf("写入版本目录失败: %w", err)
 	}
 
 	odxDir = filepath.Join(finalDir, "odx")
 	nodeodxDir = filepath.Join(finalDir, "nodeodx")
 	if err := engine.RelocateODXVenv(odxDir); err != nil {
+		rollback()
 		return InstallResult{}, fmt.Errorf("路径重定位失败: %w", err)
 	}
 	// Legacy packages that still include nodeodx/ expect data/ and tmp/ directories to exist.
 	if info, serr := os.Stat(nodeodxDir); serr == nil && info.IsDir() {
 		for _, sub := range []string{"data", "tmp"} {
 			if merr := os.MkdirAll(filepath.Join(nodeodxDir, sub), 0o755); merr != nil {
+				rollback()
 				return InstallResult{}, fmt.Errorf("初始化运行时目录失败: %w", merr)
 			}
 		}
@@ -322,9 +327,8 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	if !opts.SkipHealthProbe {
 		emit("probing", "正在进行引擎健康探活...", 100)
 		if perr := probeODXRuntime(ctx, odxDir, finalDir); perr != nil {
-			engine.DetachWorkspaceJunctions(nodeodxDir)
-			_ = os.RemoveAll(finalDir)
-			return InstallResult{}, fmt.Errorf("引擎启动探活失败，已保留原版本: %w", perr)
+			rollback()
+			return InstallResult{}, fmt.Errorf("引擎启动探活失败，已回滚并保留原版本: %w", perr)
 		}
 	}
 
@@ -337,7 +341,11 @@ func InstallFromZip(ctx context.Context, zipPath string, opts InstallOptions) (I
 	}
 	ptr.Current = cleanVer
 	if err := engine.SaveActivePointer(enginesDir, ptr); err != nil {
+		rollback()
 		return InstallResult{}, fmt.Errorf("切换 active.json 失败: %w", err)
+	}
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
 	}
 
 	vcMissing, vcPath := CheckVCRedistMissing(finalDir)

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -151,9 +152,24 @@ func (m *Manager) Reload(workDir string) error {
 	m.directRunning = 0
 
 	metaPath := filepath.Join(m.workDir, "tasks.json")
+	canSave := true
 	if raw, err := os.ReadFile(metaPath); err == nil {
 		var list []TaskRecord
-		if uerr := json.Unmarshal(raw, &list); uerr == nil {
+		if uerr := json.Unmarshal(raw, &list); uerr != nil {
+			backup := fmt.Sprintf("%s.corrupt-%s", metaPath, time.Now().Format("20060102-150405"))
+			backedUp := false
+			if rerr := os.Rename(metaPath, backup); rerr == nil {
+				backedUp = true
+			} else if werr := os.WriteFile(backup, raw, 0o644); werr == nil {
+				backedUp = true
+			}
+			if backedUp {
+				log.Printf("[WARN] tasks.json 解析失败，原文件已备份到 %s: %v", backup, uerr)
+			} else {
+				log.Printf("[ERROR] tasks.json 解析失败且备份失败，跳过覆盖写入以保护原文件: %v", uerr)
+				canSave = false
+			}
+		} else {
 			for i := range list {
 				rec := list[i]
 				if isActiveState(rec.Status) {
@@ -177,7 +193,9 @@ func (m *Manager) Reload(workDir string) error {
 		}
 	}
 
-	_ = m.saveLocked()
+	if canSave {
+		_ = m.saveLocked()
+	}
 	snapshot := m.sortedSnapshotLocked()
 	m.mu.Unlock()
 
@@ -859,19 +877,26 @@ func (m *Manager) HasActiveExecutions() bool {
 
 func (m *Manager) saveLocked() error {
 	if err := os.MkdirAll(m.workDir, 0o755); err != nil {
+		log.Printf("[ERROR] 创建任务目录失败: %v", err)
 		return err
 	}
 	list := m.sortedSnapshotLocked()
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
+		log.Printf("[ERROR] 序列化 tasks.json 失败: %v", err)
 		return err
 	}
 	metaPath := filepath.Join(m.workDir, "tasks.json")
 	tmpPath := metaPath + ".tmp"
 	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		log.Printf("[ERROR] 写入 tasks.json 临时文件失败: %v", err)
 		return err
 	}
-	return os.Rename(tmpPath, metaPath)
+	if err := os.Rename(tmpPath, metaPath); err != nil {
+		log.Printf("[ERROR] 替换 tasks.json 失败: %v", err)
+		return err
+	}
+	return nil
 }
 
 // PresetOptions converts an AeroMesh preset name ("fast", "standard", "fine", "split") into NodeODX options.

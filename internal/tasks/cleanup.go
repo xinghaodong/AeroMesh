@@ -3,7 +3,7 @@
 // 1. 仅在重建成功（且分块 3D Tiles 合并完成后）删除非交付物中间目录（odm_meshing/、odm_texturing/、images/ 副本、submodels/ 等）；
 // 2. 对 opensfm/ 仅保留后续高斯泼溅所需的三个轻量元数据文件（reconstruction.json、reference_lla.json、reconstruction.topocentric.json），
 //    清理 undistorted/、features/、matches/、tracks.csv 等超大中间产物；若三个文件均不存在则删除空 opensfm/ 目录；
-// 3. 严格按白名单保留 3D Tiles、DSM/DTM、正射 DOM、地形切片、报告、点云索引与任务日志，保证后续“生成地形切片”完全可用；
+// 3. 改为显式中间产物黑名单：只删除已知中间目录，未知/用户自定义文件一律保留（避免误删用户笔记或新版引擎新增输出）；
 // 4. 失败或取消的任务绝不触发清理，方便用户排查错误与复查现场。
 
 package tasks
@@ -15,36 +15,25 @@ import (
 	"strings"
 )
 
-var taskArtifactWhitelist = map[string]struct{}{
-	// 交付成果目录
-	"3d_tiles":           {},
-	"splat_tiles":        {},
-	"splat_source.ply":   {},
-	"odm_orthophoto":     {},
-	"orthophoto_tiles":   {},
-	"odm_dem":            {},
-	"dsm_tiles":          {},
-	"dtm_tiles":          {},
-	"terrain_tiles":      {},
-	"odm_report":         {},
-	"entwine_pointcloud": {},
-	"odm_georeferencing": {},
-	// 元数据与日志
-	"options.json":     {},
-	"benchmark.txt":    {},
-	"cameras.json":     {},
-	"images.json":      {},
-	"img_list.txt":     {},
-	"log.json":         {},
-	"task_output.txt":  {},
-	"boundary.geojson": {},
-	"clip.json":        {},
+// taskIntermediateBlacklist 显式列出任务成功后可安全删除的中间产物（顶层目录/文件）。
+// 不在名单内的未知条目一律保留，防止误删用户文件或新版引擎新增的交付目录。
+var taskIntermediateBlacklist = map[string]struct{}{
+	"images":            {},
+	"odm_meshing":       {},
+	"odm_texturing":     {},
+	"odm_25dtexturing":  {},
+	"odm_texturing_25d": {},
+	"odm_filterpoints":  {},
+	"submodels":         {},
+	"all.zip":           {},
+	".splat_work":       {},
+	".splat_tiles_old":  {},
 }
 
 // opensfmKeepFiles 仅保留高斯泼溅（3DGS）所需的轻量元数据，避免留存数 GB 的 undistorted/ 等缓存。
 var opensfmKeepFiles = map[string]struct{}{
-	"reconstruction.json":            {},
-	"reference_lla.json":             {},
+	"reconstruction.json":             {},
+	"reference_lla.json":              {},
 	"reconstruction.topocentric.json": {},
 }
 
@@ -59,7 +48,7 @@ type CleanupOptions struct {
 	KeepSourceMesh bool // 为 true 时保留 odm_texturing / odm_25dtexturing，支持事后真裁剪重切 3D Tiles
 }
 
-// CleanupIntermediateArtifacts removes non-whitelisted direct entries inside taskDir.
+// CleanupIntermediateArtifacts removes only known intermediate entries inside taskDir; unknown entries are preserved.
 // Call ONLY after a task completes successfully and any submodel 3D Tiles have been merged.
 func CleanupIntermediateArtifacts(taskDir string, opts CleanupOptions) (CleanupResult, error) {
 	var res CleanupResult
@@ -77,10 +66,12 @@ func CleanupIntermediateArtifacts(taskDir string, opts CleanupOptions) (CleanupR
 	for _, ent := range entries {
 		name := ent.Name()
 		lower := strings.ToLower(name)
-		if _, keep := taskArtifactWhitelist[lower]; keep {
-			continue
+		if lower != "opensfm" {
+			if _, remove := taskIntermediateBlacklist[lower]; !remove {
+				continue
+			}
 		}
-		if opts.KeepSourceMesh && (lower == "odm_texturing" || lower == "odm_25dtexturing") {
+		if opts.KeepSourceMesh && (lower == "odm_texturing" || lower == "odm_25dtexturing" || lower == "odm_texturing_25d") {
 			continue
 		}
 		target := filepath.Join(clean, name)

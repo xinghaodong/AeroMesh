@@ -5,6 +5,7 @@
 package updater
 
 import (
+	"aeromesh/internal/engine"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -208,5 +209,43 @@ func TestFetchOnlineManifestsRejectMissingHashAndBadVersion(t *testing.T) {
 	}
 	if _, err := FetchSplatManifest(context.Background(), srv.URL+"/splat-ok-only.json"); err == nil {
 		t.Fatal("expected online splat manifest with dot version rejected")
+	}
+}
+
+func TestInstallSameVersionProbeFailureRollsBack(t *testing.T) {
+	tmp := t.TempDir()
+	enginesDir := filepath.Join(tmp, "engines")
+	validZip := filepath.Join(tmp, "v1.zip")
+	if err := os.WriteFile(validZip, buildStubEngineZipBytes(t, false, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := InstallFromZip(context.Background(), validZip, InstallOptions{
+		EnginesDir:      enginesDir,
+		Version:         "v1",
+		SkipHealthProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("initial install failed: %v", err)
+	}
+	marker := filepath.Join(res.Path, "old-marker.txt")
+	if err := os.WriteFile(marker, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同版本重装：探活会因桩 exe 无法运行而失败，旧版本目录必须完整回滚
+	_, err = InstallFromZip(context.Background(), validZip, InstallOptions{
+		EnginesDir:      enginesDir,
+		Version:         "v1",
+		SkipHealthProbe: false,
+	})
+	if err == nil {
+		t.Fatal("expected probe failure on stub engine")
+	}
+	if raw, serr := os.ReadFile(marker); serr != nil || string(raw) != "old" {
+		t.Fatalf("expected old version dir restored after probe failure, read err=%v content=%q", serr, raw)
+	}
+	ptr, perr := engine.LoadActivePointer(enginesDir)
+	if perr != nil || ptr.Current != "v1" {
+		t.Fatalf("expected active pointer still v1, got %+v err=%v", ptr, perr)
 	}
 }

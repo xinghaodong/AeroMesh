@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -335,5 +336,43 @@ func TestRemoveRejectsTaskExitingAndReloadRequiresIdle(t *testing.T) {
 	mgr.mu.RUnlock()
 	if queueLen != 0 || pendingLen != 0 || cancelLen != 0 {
 		t.Fatalf("expected Reload clear transient state, got queue=%d pending=%d cancels=%d", queueLen, pendingLen, cancelLen)
+	}
+}
+
+func TestReloadCorruptTasksJSONBacksUpOriginal(t *testing.T) {
+	workDir := t.TempDir()
+	metaPath := filepath.Join(workDir, "tasks.json")
+	corrupt := []byte("{bad json")
+	if err := os.WriteFile(metaPath, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(workDir, nil)
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backupName string
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), "tasks.json.corrupt-") {
+			backupName = ent.Name()
+			break
+		}
+	}
+	if backupName == "" {
+		t.Fatalf("expected corrupt tasks.json backed up, entries=%v", entries)
+	}
+	raw, err := os.ReadFile(filepath.Join(workDir, backupName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != string(corrupt) {
+		t.Fatalf("backup content mismatch: %q", raw)
+	}
+	// 原路径应被重建为合法 JSON，且 Manager 正常可用
+	if _, err := os.Stat(metaPath); err != nil {
+		t.Fatalf("expected tasks.json regenerated: %v", err)
+	}
+	if mgr == nil {
+		t.Fatal("expected manager created")
 	}
 }

@@ -71,8 +71,23 @@ func isValidClipOBB(box *clipOBB) bool {
 	return !math.IsNaN(box.YawRad) && !math.IsInf(box.YawRad, 0)
 }
 
+func validPolygonPoints(poly [][]float64) bool {
+	if len(poly) < 3 {
+		return false
+	}
+	for _, p := range poly {
+		if len(p) < 2 {
+			return false
+		}
+		if math.IsNaN(p[0]) || math.IsInf(p[0], 0) || math.IsNaN(p[1]) || math.IsInf(p[1], 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func isValidClipPrism(sh clipItem) bool {
-	if !sh.Spatial || sh.Kind != "prism" || len(sh.WGS84Polygon) < 3 || len(sh.ZRange) < 2 {
+	if !sh.Spatial || sh.Kind != "prism" || !validPolygonPoints(sh.WGS84Polygon) || len(sh.ZRange) < 2 {
 		return false
 	}
 	z0, z1 := sh.ZRange[0], sh.ZRange[1]
@@ -90,7 +105,7 @@ func classifyClipShapes(cf savedClipFile) (keeps []clipItem, cuts []clipItem, sp
 			}
 			continue
 		}
-		if len(sh.WGS84Polygon) < 3 {
+		if !validPolygonPoints(sh.WGS84Polygon) {
 			continue
 		}
 		switch sh.Mode {
@@ -109,7 +124,7 @@ func activeClipShapes(cf savedClipFile) (keeps []clipItem, cuts []clipItem) {
 }
 
 func estimatePolygonAreaSqM(wgs84 [][]float64) float64 {
-	if len(wgs84) < 3 {
+	if !validPolygonPoints(wgs84) {
 		return 0
 	}
 	var sumLon, sumLat float64
@@ -137,7 +152,7 @@ func buildMultiPolygonGeoJSON(items []clipItem) (string, error) {
 	for _, item := range items {
 		ring := make([][]float64, 0, len(item.WGS84Polygon)+1)
 		for _, p := range item.WGS84Polygon {
-			if len(p) < 2 {
+			if len(p) < 2 || math.IsNaN(p[0]) || math.IsInf(p[0], 0) || math.IsNaN(p[1]) || math.IsInf(p[1], 0) {
 				continue
 			}
 			ring = append(ring, []float64{p[0], p[1]})
